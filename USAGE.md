@@ -2,7 +2,7 @@
 
 A powerful tool for searching and copying files across multiple directories with support for EDL parsing, glob patterns, and regex matching. Available in both CLI and GUI versions.
 
-**Version:** 3.2 (CLI) / 1.1 (GUI)
+**Version:** 3.3 (CLI) / 1.2 (GUI)
 
 ## Table of Contents
 - [Overview](#overview)
@@ -12,6 +12,7 @@ A powerful tool for searching and copying files across multiple directories with
 - [Usage Examples](#usage-examples)
 - [Advanced Usage](#advanced-usage)
 - [Troubleshooting](#troubleshooting)
+- [Running Tests](#running-tests)
 
 ---
 
@@ -33,12 +34,14 @@ This utility searches for files across multiple source directories and copies th
 - Glob patterns (`*.mov`, `file_[0-9].mp4`)
 - Regular expressions
 - EDL file parsing (automatic source file extraction)
+- Image sequences (copies every frame when a matched file is one frame of a sequence)
 
 ✅ **Robust File Handling:**
 - Multiple source directories (searches all)
 - Multiple destination directories (copies to all)
 - Automatic duplicate handling
 - File verification (size + hash comparison)
+- Safe resume (interrupted copies are never mistaken for finished ones)
 - Size filtering (skip large files)
 
 ✅ **Safety Features:**
@@ -94,6 +97,8 @@ python copy_file_list.py -s SOURCE_DIRS -d DEST_DIRS -l LOG_FILE \
 | `-x, --exclude` | File with exclude patterns (one per line) | None |
 | `-n, --dry-run` | Preview without copying | Off |
 | `--first-match-only` | Use only the first match found per pattern | Off |
+| `--image-sequences` | If a matched file is one frame of an image sequence in its folder, copy the full sequence into a subfolder | On |
+| `--no-image-sequences` | Copy only the matched files, not the image sequences they belong to | |
 | `--verify` | Verify copied files (size + hash check) | Off |
 | `--debug` | Enable detailed debug logging | Off |
 
@@ -152,6 +157,7 @@ The GUI is organized into tabs for easy navigation:
 - ☑️ **Use Regular Expressions:** Enable regex mode (default: glob)
 - ☑️ **First Match Only:** Stop after finding first match per pattern
 - ☑️ **Verify Files:** Check copied files with hash comparison
+- ☑️ **Copy Image Sequences:** If a matched file is one frame of an image sequence in its folder, copy the full sequence into a subfolder (default: on)
 
 **Size Limits:**
 - **Max File Size (MB):** Skip files larger than this (0 = no limit)
@@ -314,13 +320,51 @@ python copy_file_list.py \
 ```
 
 **Verification Process:**
-1. Copy file to destination
+1. Copy file to a temporary file in the destination
 2. Compare file sizes
 3. Compute xxHash checksums
 4. Verify checksums match
-5. Log verification result
+5. Move the temporary file into place, or delete it if verification failed
+6. Log verification result
+
+With `--verify`, files already in the destination with the right size are also hash-checked against the source, and copied again if they don't match.
 
 **Note:** Verification adds ~20-30% to total copy time but ensures data integrity.
+
+### 6. Resuming Interrupted Copies
+
+Each file is copied to a hidden temporary file (`.filename.partial`) next to its destination, and only renamed to its real name once the copy, and verification if enabled, has finished. If a copy is interrupted, the temporary file is removed, so nothing under the real name is ever half-written. Just run the same command again to finish the job.
+
+When a file with the same name is already in the destination:
+
+| Existing file | What happens |
+|---------------|--------------|
+| Same size as the source | Skipped and listed in the existing files log |
+| Different size | Copied over, logged as `REPLACING` (dry run: `WOULD REPLACE`) |
+
+If two source files would land on the same destination path (the same filename on two source drives), only the first is copied; the other is logged as `SKIPPED duplicate`.
+
+### 7. Image Sequences
+
+When a matched file is one frame of an image sequence, the whole sequence is copied into a subfolder named after it. This is on by default; turn it off with `--no-image-sequences` (CLI) or the **Copy Image Sequences** checkbox (GUI).
+
+For example, a Premiere Pro EDL that references `ZZ100_501.take_1.1001.exr` copies every frame of that sequence:
+
+```
+/dest/ZZ100_501.take_1/ZZ100_501.take_1.1001.exr
+/dest/ZZ100_501.take_1/ZZ100_501.take_1.1002.exr
+...
+```
+
+**How sequences are detected:**
+- Only these extensions are treated as frames: `exr`, `dpx`, `tif`, `tiff`, `png`, `tga`, `cin`, `dng`, `ari`. JPEG files are not, because numbered JPEGs are almost always individual photos.
+- The frame number is the last run of digits before the extension, so a version number earlier in the name (`shot_v002.1001.exr`) is part of the sequence name.
+- Frames must be in the same folder and share the name, extension and zero-padding width. At least two frames are needed.
+- Hidden files, including the `._` files macOS writes on exFAT drives, are ignored.
+- Missing frame numbers within the sequence are logged as a warning.
+- The subfolder is named after the part of the filename before the frame number. Frames named only by number (`0001.exr`) use the name of their source folder.
+
+Exclude patterns and `--max-size` apply to each frame.
 
 ---
 
@@ -689,9 +733,9 @@ pip3 install PyQt5
 
 ### Issue: Duplicate files being copied
 
-**Default behavior:** If file exists, creates `filename_1.ext`, `filename_2.ext`, etc.
+**Default behavior:** Every match in every source directory is used. If two matches have the same filename, only the first is copied to each destination and the other is logged as `SKIPPED duplicate`.
 
-**To skip duplicates, use --first-match-only:**
+**To use only one match per pattern, use --first-match-only:**
 ```bash
 python copy_file_list.py -s /src -d /dst -f files.txt -l log.txt --first-match-only
 ```
@@ -873,6 +917,17 @@ cat operations.log.missing.txt
 
 ---
 
+## Running Tests
+
+The tests live in the `tests/` folder and cover both the Python CLI and the zsh script (zsh tests are skipped if zsh isn't installed).
+
+```bash
+pip install -r tests/requirements.txt
+python -m pytest tests
+```
+
+---
+
 ## Support & Contributing
 
 For issues, feature requests, or contributions, please refer to the main project repository.
@@ -887,6 +942,12 @@ For issues, feature requests, or contributions, please refer to the main project
 ---
 
 ## Version History
+
+**v3.3 (CLI) / v2.9 (zsh script) / v1.2 (GUI):**
+- Copy full image sequences into subfolders when a matched file is one frame of a sequence (`--image-sequences`, on by default)
+- Interrupted copies are no longer mistaken for finished ones: files are copied to a temporary name first, and existing files whose size doesn't match the source are replaced
+- Files with the same name from different sources no longer overwrite each other
+- Premiere Pro EDL support
 
 **v3.2 (CLI):**
 - Added EDL parsing support

@@ -1,7 +1,7 @@
 #!/bin/zsh
 
 # ================================================
-# File Search and Copy Utility v2.8
+# File Search and Copy Utility v2.9
 # ================================================
 # This script searches for files in one or more source directories
 # based on a list of filenames (with wildcard support) and copies
@@ -10,7 +10,9 @@
 # The script will:
 # - Parse Avid Media Composer or Premiere Pro EDL files to extract source filenames (when --edl flag is used)
 # - Search across multiple source directories
-# - Skip any files that already exist in the destination
+# - Skip files already in the destination, replacing any whose size doesn't match the source
+# - Copy through a temporary file so an interrupted copy is never mistaken for a finished one
+# - Copy the full image sequence into a subfolder when a matched file is one frame of one
 # - Append to the log file if it already exists
 # - Track missing files and existing files in separate logs
 # - Show progress during file copy operations
@@ -41,6 +43,9 @@ Additional Options:
   -m MAX_SIZE     Skip files larger than MAX_SIZE (in MB)
   -x EXCLUDE_FILE Skip files that match patterns in EXCLUDE_FILE
   -n              Perform a dry run (no actual file copying)
+  --image-sequences     If a matched file is one frame of an image sequence in its folder,
+                        copy the full sequence into a subfolder (default: on)
+  --no-image-sequences  Copy only the matched files, not the image sequences they belong to
   -h              Display this help message
 
 Advanced Pattern Matching:
@@ -251,6 +256,144 @@ calculate_total_size() {
     echo $total_size
 }
 
+# Image sequence frame extensions. JPEG is left out because numbered JPEGs
+# are almost always individual photos, not sequences.
+IMAGE_SEQUENCE_EXTENSIONS=(exr dpx tif tiff png tga cin dng ari)
+
+# Splits "ZZ100_501.take_1.0001.exr" into prefix, frame number and extension.
+# The frame number is the last run of digits directly before the extension.
+FRAME_PATTERN='^(.*[^0-9])?([0-9]+)(\.[^.]+)$'
+
+# Function to get a file's size in bytes
+file_size_bytes() {
+    stat -f%z "$1" 2>/dev/null || stat -c%s "$1" 2>/dev/null
+}
+
+# Function to write a line to the log file, or to the dry run log in dry run mode
+log_line() {
+    if [[ $DRY_RUN -eq 0 ]]; then
+        echo "$1" >> "$LOG_FILE"
+    else
+        echo "$1" >> "$DRY_RUN_LOG"
+    fi
+}
+
+# Function to apply the exclude patterns and size limit (returns 0 if the file is filtered out)
+file_is_filtered() {
+    local file="$1"
+    local exclude_pattern
+
+    for exclude_pattern in "${exclude_patterns[@]}"; do
+        if [[ $USE_REGEX -eq 1 ]]; then
+            if [[ "$(basename "$file")" =~ $exclude_pattern ]]; then
+                ((excluded_files++))
+                log_line "    Excluded: $file"
+                return 0
+            fi
+        else
+            if [[ "$(basename "$file")" = $exclude_pattern ]]; then
+                ((excluded_files++))
+                log_line "    Excluded: $file"
+                return 0
+            fi
+        fi
+    done
+
+    if [[ $MAX_SIZE -gt 0 ]]; then
+        local file_size_kb=$(du -k "$file" | awk '{print $1}')
+        local file_size_mb=$((file_size_kb / 1024))
+
+        if (( file_size_mb > MAX_SIZE )); then
+            ((size_exceeded_files++))
+            log_line "    Size exceeded ($file_size_mb MB): $file"
+            return 0
+        fi
+    fi
+
+    return 1
+}
+
+# Function to find the image sequence a file belongs to. Returns 0 if the file is
+# one frame of a sequence in its folder and sets SEQ_KEY, SEQ_NAME, SEQ_FIRST,
+# SEQ_LAST, SEQ_MISSING and SEQ_FRAMES (frame paths sorted by frame number).
+detect_image_sequence() {
+    local file="$1"
+    local dir="${file:h}"
+    local name="${file:t}"
+
+    [[ "$name" == .* ]] && return 1
+    [[ "$name" =~ $FRAME_PATTERN ]] || return 1
+    local prefix="$match[1]" digits="$match[2]" ext="$match[3]"
+    (( ${IMAGE_SEQUENCE_EXTENSIONS[(Ie)${(L)ext#.}]} )) || return 1
+
+    # Zero-padded frames must share the padding width; unpadded frames
+    # (1, 2, ... 10) can have any width
+    local padded=0
+    [[ ${#digits} -gt 1 && "$digits" == 0* ]] && padded=1
+    SEQ_KEY="$dir|${(L)prefix}|${(L)ext}|$(( padded ? ${#digits} : 0 ))"
+
+    # Collect frames sharing the prefix, extension and padding. Globs skip hidden
+    # files, including the "._" metadata files macOS writes on exFAT drives.
+    local other other_prefix other_digits other_ext
+    local -a numbered
+    for other in "$dir"/*(N.); do
+        [[ "${other:t}" =~ $FRAME_PATTERN ]] || continue
+        other_prefix="$match[1]" other_digits="$match[2]" other_ext="$match[3]"
+        [[ "${(L)other_prefix}" == "${(L)prefix}" && "${(L)other_ext}" == "${(L)ext}" ]] || continue
+        if (( padded )); then
+            [[ ${#other_digits} -eq ${#digits} ]] || continue
+        elif [[ ${#other_digits} -gt 1 && "$other_digits" == 0* ]]; then
+            continue
+        fi
+        numbered+=("$(( 10#$other_digits ))"$'\t'"$other")
+    done
+    (( ${#numbered} >= 2 )) || return 1
+
+    numbered=("${(@f)$(printf '%s\n' "${numbered[@]}" | sort -n -k1,1)}")
+    SEQ_FRAMES=("${numbered[@]#*$'\t'}")
+    SEQ_FIRST="${numbered[1]%%$'\t'*}"
+    SEQ_LAST="${numbered[-1]%%$'\t'*}"
+    SEQ_MISSING=$(( SEQ_LAST - SEQ_FIRST + 1 - ${#numbered} ))
+
+    # Name the subfolder after the prefix, falling back to the source folder
+    # for frames named only by number
+    SEQ_NAME="$prefix"
+    while [[ "$SEQ_NAME" == *[._\ -] ]]; do
+        SEQ_NAME="${SEQ_NAME%?}"
+    done
+    [[ -z "$SEQ_NAME" ]] && SEQ_NAME="${dir:t}"
+
+    return 0
+}
+
+# Function to add a file to the copy plan, skipping files already planned and
+# files whose destination path another file has already claimed
+add_to_plan() {
+    local file="$1"
+    local subdir="$2"
+
+    [[ -n "${planned_sources[$file]}" ]] && return
+    planned_sources[$file]=1
+
+    local dest_path="$DEST_DIR/${subdir:+$subdir/}${file:t}"
+
+    # Files with the same name from different sources would overwrite each other,
+    # so keep the first. Compare case-insensitively since many destination drives
+    # are case-insensitive.
+    if [[ -n "${planned_dests[${(L)dest_path}]}" ]]; then
+        ((duplicate_files++))
+        log_line "  SKIPPED duplicate: $file has the same destination as another file: $dest_path"
+        return
+    fi
+    planned_dests[${(L)dest_path}]=1
+
+    all_files_to_process+=("$file")
+    all_dest_paths+=("$dest_path")
+    if [[ ! -f "$dest_path" || "$(file_size_bytes "$file")" != "$(file_size_bytes "$dest_path")" ]]; then
+        all_files_to_copy+=("$file")
+    fi
+}
+
 # Initialize variables
 SOURCE_DIRS=()
 DEST_DIR=""
@@ -264,6 +407,7 @@ EXCLUDE_FILE=""
 DRY_RUN=0   # Actual copy by default
 CASE_SENSITIVE=1 # Default to case-sensitive matching
 EDL_GLOB_MODE=1 # Default to enhanced glob pattern for EDL (*.* wildcard)
+COPY_IMAGE_SEQUENCES=1 # Copy full image sequences by default
 
 # Process command line arguments
 while [[ $# -gt 0 ]]; do
@@ -307,6 +451,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         -n)
             DRY_RUN=1
+            shift
+            ;;
+        --image-sequences)
+            COPY_IMAGE_SEQUENCES=1
+            shift
+            ;;
+        --no-image-sequences)
+            COPY_IMAGE_SEQUENCES=0
             shift
             ;;
         -h)
@@ -441,7 +593,7 @@ if [[ $DRY_RUN -eq 0 ]]; then
         if ! {
             echo "" >> "$LOG_FILE"
             echo "======================================================" >> "$LOG_FILE"
-            echo "NEW SESSION: File Search and Copy Operation v2.8 - $(date)" >> "$LOG_FILE"
+            echo "NEW SESSION: File Search and Copy Operation v2.9 - $(date)" >> "$LOG_FILE"
             echo "======================================================" >> "$LOG_FILE"
         }; then
             echo "Error: Cannot write to log file: $LOG_FILE"
@@ -451,7 +603,7 @@ if [[ $DRY_RUN -eq 0 ]]; then
         # Create new log file with initial header
         if ! {
             echo "======================================================" > "$LOG_FILE"
-            echo "File Search and Copy Operation v2.8 - $(date)" >> "$LOG_FILE"
+            echo "File Search and Copy Operation v2.9 - $(date)" >> "$LOG_FILE"
             echo "======================================================" >> "$LOG_FILE"
         }; then
             echo "Error: Cannot write to log file: $LOG_FILE"
@@ -483,7 +635,7 @@ else
     # For dry run, create a temporary log file
     DRY_RUN_LOG=$(mktemp)
     echo "======================================================" > "$DRY_RUN_LOG"
-    echo "DRY RUN: File Search and Copy Operation v2.8 - $(date)" >> "$DRY_RUN_LOG"
+    echo "DRY RUN: File Search and Copy Operation v2.9 - $(date)" >> "$DRY_RUN_LOG"
     echo "======================================================" >> "$DRY_RUN_LOG"
     echo "Source Directories: ${SOURCE_DIRS[*]}" >> "$DRY_RUN_LOG"
     echo "Destination Directory: $DEST_DIR" >> "$DRY_RUN_LOG"
@@ -519,6 +671,10 @@ existing_files=0
 size_exceeded_files=0
 excluded_files=0
 total_bytes_copied=0
+replaced_files=0
+duplicate_files=0
+image_sequences=0
+image_sequence_frames=0
 
 # Store patterns that weren't found in any source directory
 missing_patterns_array=()
@@ -553,7 +709,10 @@ fi
 
 # Create a list of all files to be copied (for progress tracking)
 all_files_to_process=()
+all_dest_paths=()      # Destination path for each entry in all_files_to_process
 all_files_to_copy=()
+typeset -A planned_sources planned_dests expanded_sequences
+typeset -a SEQ_FRAMES
 
 # First pass: identify all files that need to be processed
 if [[ $DRY_RUN -eq 0 ]]; then
@@ -638,56 +797,34 @@ for file_pattern in "${file_patterns[@]}"; do
             
             # Process each found file
             while IFS= read -r file; do
-                # Check if file should be excluded
-                local exclude_file=0
-                for exclude_pattern in "${exclude_patterns[@]}"; do
-                    if [[ $USE_REGEX -eq 1 ]]; then
-                        if [[ "$(basename "$file")" =~ $exclude_pattern ]]; then
-                            exclude_file=1
-                            break
+                if file_is_filtered "$file"; then
+                    continue
+                fi
+
+                # Expand a frame of an image sequence into the full sequence
+                if [[ $COPY_IMAGE_SEQUENCES -eq 1 ]] && detect_image_sequence "$file"; then
+                    # Several patterns can point into the same sequence; expand it once
+                    if [[ -z "${expanded_sequences[$SEQ_KEY]}" ]]; then
+                        expanded_sequences[$SEQ_KEY]=1
+                        sequence_frame_count=0
+                        for frame in "${SEQ_FRAMES[@]}"; do
+                            if [[ "$frame" != "$file" ]] && file_is_filtered "$frame"; then
+                                continue
+                            fi
+                            add_to_plan "$frame" "$SEQ_NAME"
+                            ((sequence_frame_count++))
+                        done
+                        ((image_sequences++))
+                        ((image_sequence_frames += sequence_frame_count))
+                        log_line "Image sequence: $SEQ_NAME ($sequence_frame_count frames, $SEQ_FIRST-$SEQ_LAST) in ${file:h} -> $SEQ_NAME/"
+                        if [[ $SEQ_MISSING -gt 0 ]]; then
+                            log_line "  WARNING: $SEQ_MISSING frame(s) missing between $SEQ_FIRST and $SEQ_LAST"
                         fi
-                    else
-                        if [[ "$(basename "$file")" = $exclude_pattern ]]; then
-                            exclude_file=1
-                            break
-                        fi
-                    fi
-                done
-                
-                if [[ $exclude_file -eq 1 ]]; then
-                    ((excluded_files++))
-                    if [[ $DRY_RUN -eq 0 ]]; then
-                        echo "    Excluded: $file" >> "$LOG_FILE"
-                    else
-                        echo "    Excluded: $file" >> "$DRY_RUN_LOG"
                     fi
                     continue
                 fi
-                
-                # Check file size if MAX_SIZE is set
-                if [[ $MAX_SIZE -gt 0 ]]; then
-                    local file_size_kb=$(du -k "$file" | awk '{print $1}')
-                    local file_size_mb=$((file_size_kb / 1024))
-                    
-                    if (( file_size_mb > MAX_SIZE )); then
-                        ((size_exceeded_files++))
-                        if [[ $DRY_RUN -eq 0 ]]; then
-                            echo "    Size exceeded ($file_size_mb MB): $file" >> "$LOG_FILE"
-                        else
-                            echo "    Size exceeded ($file_size_mb MB): $file" >> "$DRY_RUN_LOG"
-                        fi
-                        continue
-                    fi
-                fi
-                
-                # Add file to processing list
-                all_files_to_process+=("$file")
-                
-                # Check if file already exists in destination
-                filename=$(basename "$file")
-                if [[ ! -f "$DEST_DIR/$filename" ]]; then
-                    all_files_to_copy+=("$file")
-                fi
+
+                add_to_plan "$file" ""
             done <<< "$found"
         fi
     done
@@ -749,13 +886,19 @@ if [[ $SHOW_PROGRESS -eq 1 ]]; then
     display_progress 0 ${#all_files_to_process[@]}
 fi
 
+# Remove a half-written temporary file if the copy is interrupted
+CURRENT_TEMP_FILE=""
+trap '[[ -n "$CURRENT_TEMP_FILE" ]] && rm -f "$CURRENT_TEMP_FILE"; echo ""; echo "Copy interrupted."; exit 130' INT TERM
+
 # Process each file
 current_file=0
 for file in "${all_files_to_process[@]}"; do
     ((current_file++))
     
-    # Extract just the filename
+    # Extract just the filename and its planned destination
     filename=$(basename "$file")
+    dest_path="${all_dest_paths[$current_file]}"
+    file_size=$(file_size_bytes "$file")
     
     # Log the found file
     if [[ $DRY_RUN -eq 0 ]]; then
@@ -765,8 +908,8 @@ for file in "${all_files_to_process[@]}"; do
     fi
     ((found_files++))
     
-    # Check if destination file already exists
-    if [[ -f "$DEST_DIR/$filename" ]]; then
+    # Skip files already in the destination with the same size as the source
+    if [[ -f "$dest_path" && "$(file_size_bytes "$dest_path")" == "$file_size" ]]; then
         if [[ $DRY_RUN -eq 0 ]]; then
             echo "  SKIPPED: File already exists in destination: $filename" >> "$LOG_FILE"
             echo "$filename" >> "$EXISTING_FILES_LOG"
@@ -776,8 +919,15 @@ for file in "${all_files_to_process[@]}"; do
         ((skipped_files++))
         ((existing_files++))
     else {
-        # Get file size for reporting
-        file_size=$(stat -f%z "$file" 2>/dev/null || stat -c%s "$file" 2>/dev/null)
+        # A file that doesn't match is an incomplete earlier copy or a different file: copy over it
+        if [[ -f "$dest_path" ]]; then
+            ((replaced_files++))
+            if [[ $DRY_RUN -eq 0 ]]; then
+                echo "  REPLACING: $dest_path (does not match $file)" >> "$LOG_FILE"
+            else
+                echo "  WOULD REPLACE: $dest_path (does not match $file)" >> "$DRY_RUN_LOG"
+            fi
+        fi
         
         if [[ $DRY_RUN -eq 0 ]]; then
             # Start transfer timer if not already started
@@ -785,9 +935,12 @@ for file in "${all_files_to_process[@]}"; do
                 TRANSFER_START_TIME=$(date +%s)
             fi
             
-            # Actual copy operation
-            if cp "$file" "$DEST_DIR/"; then
-                echo "  Copied to: $DEST_DIR/$filename" >> "$LOG_FILE"
+            # Copy to a temporary name, then move into place, so an interrupted
+            # copy never leaves a partial file under the real name
+            temp_path="${dest_path:h}/.${dest_path:t}.partial"
+            CURRENT_TEMP_FILE="$temp_path"
+            if mkdir -p "${dest_path:h}" && cp "$file" "$temp_path" && mv -f "$temp_path" "$dest_path"; then
+                echo "  Copied to: $dest_path" >> "$LOG_FILE"
                 ((copied_files++))
                 ((total_bytes_copied += file_size))
                 
@@ -800,11 +953,13 @@ for file in "${all_files_to_process[@]}"; do
                     printf "\rTransfer Speed: %.2f MB/s" "$current_speed"
                 fi
             else
+                rm -f "$temp_path"
                 echo "  ERROR: Failed to copy: $file" >> "$LOG_FILE"
             fi
+            CURRENT_TEMP_FILE=""
         else
             # In dry run mode, just log what would happen
-            echo "  WOULD COPY: $file -> $DEST_DIR/$filename" >> "$DRY_RUN_LOG"
+            echo "  WOULD COPY: $file -> $dest_path" >> "$DRY_RUN_LOG"
             ((copied_files++))
             ((total_bytes_copied += file_size))
         fi
@@ -834,6 +989,11 @@ if [[ $DRY_RUN -eq 0 ]]; then
         echo "Files found: $found_files" >> "$LOG_FILE"
         echo "Files copied: $copied_files" >> "$LOG_FILE"
         echo "Files skipped (already existed): $skipped_files" >> "$LOG_FILE"
+        echo "Files replaced (did not match source): $replaced_files" >> "$LOG_FILE"
+        echo "Duplicate filenames skipped: $duplicate_files" >> "$LOG_FILE"
+        if [[ $image_sequences -gt 0 ]]; then
+            echo "Image sequences: $image_sequences ($image_sequence_frames frames)" >> "$LOG_FILE"
+        fi
         echo "Patterns with no matches: $missing_patterns" >> "$LOG_FILE"
         echo "Files excluded by pattern: $excluded_files" >> "$LOG_FILE"
         echo "Files excluded by size: $size_exceeded_files" >> "$LOG_FILE"
@@ -863,6 +1023,11 @@ else {
     echo "Files found: $found_files" >> "$DRY_RUN_LOG"
     echo "Files that would be copied: $copied_files" >> "$DRY_RUN_LOG"
     echo "Files that would be skipped (already exist): $skipped_files" >> "$DRY_RUN_LOG"
+    echo "Files that would be replaced (did not match source): $replaced_files" >> "$DRY_RUN_LOG"
+    echo "Duplicate filenames skipped: $duplicate_files" >> "$DRY_RUN_LOG"
+    if [[ $image_sequences -gt 0 ]]; then
+        echo "Image sequences: $image_sequences ($image_sequence_frames frames)" >> "$DRY_RUN_LOG"
+    fi
     echo "Patterns with no matches: $missing_patterns" >> "$DRY_RUN_LOG"
     echo "Files excluded by pattern: $excluded_files" >> "$DRY_RUN_LOG"
     echo "Files excluded by size: $size_exceeded_files" >> "$DRY_RUN_LOG"
@@ -898,6 +1063,13 @@ if [[ $DRY_RUN -eq 0 ]]; then
     echo "Files found: $found_files"
     echo "Files copied: $copied_files"
     echo "Files skipped (already existed): $skipped_files"
+    echo "Files replaced (did not match source): $replaced_files"
+    if [[ $duplicate_files -gt 0 ]]; then
+        echo "Duplicate filenames skipped: $duplicate_files"
+    fi
+    if [[ $image_sequences -gt 0 ]]; then
+        echo "Image sequences: $image_sequences ($image_sequence_frames frames)"
+    fi
     echo "Patterns with no matches: $missing_patterns"
     if [[ $excluded_files -gt 0 ]]; then
         echo "Files excluded by pattern: $excluded_files"
@@ -916,6 +1088,13 @@ else
     echo "Files found: $found_files"
     echo "Files that would be copied: $copied_files"
     echo "Files that would be skipped (already exist): $skipped_files"
+    echo "Files that would be replaced (did not match source): $replaced_files"
+    if [[ $duplicate_files -gt 0 ]]; then
+        echo "Duplicate filenames skipped: $duplicate_files"
+    fi
+    if [[ $image_sequences -gt 0 ]]; then
+        echo "Image sequences: $image_sequences ($image_sequence_frames frames)"
+    fi
     echo "Patterns with no matches: $missing_patterns"
     if [[ $excluded_files -gt 0 ]]; then
         echo "Files excluded by pattern: $excluded_files"

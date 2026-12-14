@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-File Search and Copy Utility GUI v1.1
+File Search and Copy Utility GUI v1.2
 =====================================
 A PyQt5 GUI frontend for the copy_file_list.py script.
 This application provides a user-friendly interface to:
@@ -509,6 +509,14 @@ class CopyFileListGUI(QMainWindow):
         self.use_regex_check = QCheckBox("Use Regex")
         options_row2.addWidget(self.use_regex_check)
 
+        self.image_sequences_check = QCheckBox("Copy Image Sequences")
+        self.image_sequences_check.setChecked(True)
+        self.image_sequences_check.setToolTip(
+            "If a matched file is one frame of an image sequence in its folder, "
+            "copy the full sequence into a subfolder"
+        )
+        options_row2.addWidget(self.image_sequences_check)
+
         
         max_size_layout = QHBoxLayout()
         max_size_layout.addWidget(QLabel("Max Size (MB):"))
@@ -778,6 +786,9 @@ class CopyFileListGUI(QMainWindow):
 
         if self.first_match_only_check.isChecked():
             command.append("--first-match-only")
+
+        if not self.image_sequences_check.isChecked():
+            command.append("--no-image-sequences")
         
         # Max size
         if self.max_size_spin.value() > 0:

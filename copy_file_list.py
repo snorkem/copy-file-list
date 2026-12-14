@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-File Search and Copy Utility v3.2
+File Search and Copy Utility v3.3
 ==================================
 This script searches for files in one or more source directories
 based on a list of filenames or by parsing an EDL file, then copies
@@ -21,7 +21,7 @@ import time
 import datetime
 import signal
 import chardet
-from typing import List, Dict, Set, Tuple, Optional, Union
+from typing import List, Dict, Set, Tuple, Optional, Union, NamedTuple
 import fnmatch
 import logging
 import traceback
@@ -172,7 +172,7 @@ class Logger:
         self._initialize_or_append_log(
             self.log_file, 
             "======================================================", 
-            f"{'NEW SESSION: ' if os.path.exists(self.log_file) else ''}File Search and Copy Operation v3.1 - {datetime.datetime.now()}"
+            f"{'NEW SESSION: ' if os.path.exists(self.log_file) else ''}File Search and Copy Operation v3.3 - {datetime.datetime.now()}"
         )
     
     def _initialize_or_append_log(self, log_path: str, header: str, session_header: str) -> None:
@@ -782,6 +782,109 @@ class FileFinder:
         return os.path.getsize(file_path) / (1024 * 1024)
 
 
+class ImageSequence(NamedTuple):
+    """An image sequence found next to a matched file."""
+    name: str            # Destination subfolder name
+    frames: List[str]    # Frame paths, sorted by frame number
+    first_frame: int
+    last_frame: int
+    missing_frames: int  # Frame numbers absent between first and last
+
+
+class ImageSequenceDetector:
+    """Detects when a matched file is one frame of an image sequence."""
+
+    # Extensions treated as image sequence frames. JPEG is left out because
+    # numbered JPEGs are almost always individual photos, not sequences.
+    SEQUENCE_EXTENSIONS = {'.exr', '.dpx', '.tif', '.tiff', '.png', '.tga', '.cin', '.dng', '.ari'}
+
+    # Splits "ZZ100_501.take_1.0001.exr" into prefix, frame number and extension.
+    # The frame number is the last run of digits directly before the extension.
+    FRAME_PATTERN = re.compile(r'^(.*?)(\d+)(\.[^.]+)$')
+
+    # Fewest frames (including the matched file) that count as a sequence
+    MIN_FRAMES = 2
+
+    def __init__(self, logger: Logger):
+        self.logger = logger
+        self._dir_listings = {}  # Directory -> list of filenames
+        self._sequences = {}     # Sequence key -> ImageSequence (or None)
+
+    def detect(self, file_path: str) -> Optional[ImageSequence]:
+        """
+        Find the image sequence a file belongs to.
+
+        Args:
+            file_path: Path to a matched file
+
+        Returns:
+            The ImageSequence containing the file, or None if it is not a frame
+            of a sequence in its folder
+        """
+        directory, filename = os.path.split(file_path)
+        frame_match = self.FRAME_PATTERN.match(filename)
+        if not frame_match or filename.startswith('.'):
+            return None
+
+        prefix, digits, extension = frame_match.groups()
+        if extension.lower() not in self.SEQUENCE_EXTENSIONS:
+            return None
+
+        # Zero-padded frames must share the padding width; unpadded frames
+        # (1, 2, ... 10) can have any width
+        padded = digits.startswith('0') and len(digits) > 1
+        key = (directory, prefix.lower(), extension.lower(), len(digits) if padded else None)
+        if key not in self._sequences:
+            self._sequences[key] = self._find_sequence(directory, prefix, extension, digits, padded)
+        return self._sequences[key]
+
+    def _find_sequence(self, directory: str, prefix: str, extension: str, digits: str,
+                       padded: bool) -> Optional[ImageSequence]:
+        """Collect the frames in a directory that share a file's prefix, extension and padding."""
+        frames = []
+        for name in self._list_directory(directory):
+            # Skip hidden files, including the "._" metadata files macOS writes on exFAT drives
+            if name.startswith('.'):
+                continue
+            match = self.FRAME_PATTERN.match(name)
+            if not match:
+                continue
+            other_prefix, other_digits, other_extension = match.groups()
+            if other_prefix.lower() != prefix.lower() or other_extension.lower() != extension.lower():
+                continue
+            if padded:
+                if len(other_digits) != len(digits):
+                    continue
+            elif other_digits.startswith('0') and len(other_digits) > 1:
+                continue
+            frames.append((int(other_digits), os.path.join(directory, name)))
+
+        if len(frames) < self.MIN_FRAMES:
+            return None
+
+        frames.sort()
+        frame_numbers = [number for number, _ in frames]
+        first_frame, last_frame = frame_numbers[0], frame_numbers[-1]
+        missing_frames = (last_frame - first_frame + 1) - len(set(frame_numbers))
+
+        # Name the subfolder after the prefix, falling back to the source folder
+        # for frames named only by number
+        name = prefix.rstrip('._- ') or os.path.basename(os.path.normpath(directory))
+
+        return ImageSequence(name, [path for _, path in frames], first_frame, last_frame, missing_frames)
+
+    def _list_directory(self, directory: str) -> List[str]:
+        """List the files in a directory, caching the result."""
+        if directory not in self._dir_listings:
+            try:
+                with os.scandir(directory) as entries:
+                    self._dir_listings[directory] = [entry.name for entry in entries if entry.is_file()]
+            except OSError as e:
+                self.logger.debug(f"Could not list directory {directory}: {e}")
+                self._dir_listings[directory] = []
+        return self._dir_listings[directory]
+
+
 class FileCopier:
     """Handles the actual file copying operations."""
     
@@ -869,41 +972,86 @@ class FileCopier:
     def _copy_file(self, src_path: str, dest_path: str) -> Tuple[bool, int]:
         """
         Copy a single file with verification.
-        
+
+        The file is copied to a temporary name and only renamed to its final
+        name once the copy (and verification, if enabled) succeeds, so an
+        interrupted copy never leaves a partial file under the real name.
+
         Args:
             src_path: Source file path
             dest_path: Destination file path
-            
+
         Returns:
             Tuple (success, file_size)
         """
+        temp_path = self.partial_path(dest_path)
         try:
             # Ensure destination directory exists
             os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-            
+
             # Get file size for reporting
             file_size = os.path.getsize(src_path)
-            
-            # Copy file
-            shutil.copy2(src_path, dest_path)
-            
+
+            # Copy file to its temporary name
+            shutil.copy2(src_path, temp_path)
+
             # Verify copy if requested
             if self.verify:
-                if not self._verify_copy(src_path, dest_path):
+                if not self._verify_copy(src_path, temp_path):
                     error_msg = "File verification failed"
                     self.logger.log(f"  ERROR: {error_msg}: {src_path} -> {dest_path}", console=False)
                     self.copy_failures.append((src_path, dest_path, error_msg))
                     return False, 0
-            
+
+            # Move the finished copy into place, replacing any existing file
+            os.replace(temp_path, dest_path)
+
             # Log success
             self.logger.log(f"  Copied to: {dest_path}", console=False)
             return True, file_size
-                
+
         except Exception as e:
             self.logger.log(f"  ERROR: Failed to copy: {src_path} -> {dest_path}", console=False)
             self.logger.log(f"  Error details: {str(e)}", console=False)
             self.copy_failures.append((src_path, dest_path, str(e)))
             return False, 0
+        finally:
+            # Remove the temporary file after a failure or interruption
+            if os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError as e:
+                    self.logger.debug(f"Could not remove temporary file {temp_path}: {e}")
+
+    @staticmethod
+    def partial_path(dest_path: str) -> str:
+        """Return the temporary path a file is copied to before being moved into place."""
+        dest_dir, filename = os.path.split(dest_path)
+        return os.path.join(dest_dir, f".{filename}.partial")
+
+    def files_match(self, src_path: str, dest_path: str) -> bool:
+        """
+        Check whether an existing destination file matches its source by size and hash.
+
+        Args:
+            src_path: Source file path
+            dest_path: Destination file path
+
+        Returns:
+            True if the files match, False otherwise
+        """
+        try:
+            src_size = os.path.getsize(src_path)
+            if src_size != os.path.getsize(dest_path):
+                return False
+
+            # Use the same hash strategy as copy verification
+            if src_size > 1 * 1024 * 1024 * 1024:
+                return self._calculate_sample_hash(src_path) == self._calculate_sample_hash(dest_path)
+            return self._calculate_file_hash(src_path) == self._calculate_file_hash(dest_path)
+        except OSError as e:
+            self.logger.debug(f"Could not compare {src_path} with {dest_path}: {e}")
+            return False
     
     def _verify_copy(self, src_path: str, dest_path: str) -> bool:
         """
@@ -1104,7 +1252,8 @@ class FileProcessor:
         self.verify = args.verify
         self.debug = args.debug
         self.first_match_only = args.first_match_only
-        
+        self.copy_image_sequences = args.copy_image_sequences
+
         # EDL files use case-insensitive search by default
         self.case_sensitive = not args.edl_file
         
@@ -1115,7 +1264,8 @@ class FileProcessor:
         self.edl_parser = EDLParser(self.logger)
         self.file_finder = FileFinder(self.logger, self.case_sensitive, self.use_regex)
         self.file_copier = FileCopier(self.logger, self.dry_run, self.verify)
-        
+        self.sequence_detector = ImageSequenceDetector(self.logger)
+
         # Statistics
         self.total_patterns = 0
         self.found_files = 0
@@ -1127,7 +1277,11 @@ class FileProcessor:
         self.total_bytes_copied = 0
         self.missing_patterns_list = []
         self.total_dirs_searched = 0
-    
+        self.replaced_files = 0
+        self.duplicate_files = 0
+        self.image_sequences = 0
+        self.image_sequence_frames = 0
+
     def _validate_destination(self, dest_dir):
         """Validate a destination directory."""
         expanded_dest_dir = os.path.expanduser(dest_dir)
@@ -1175,6 +1329,7 @@ class FileProcessor:
                 self.logger.log(f"File List: {self.file_list}")
             if self.verify:
                 self.logger.log("Verification: Enabled")
+            self.logger.log(f"Image sequences: {'Enabled' if self.copy_image_sequences else 'Disabled'}")
             self.logger.log(f"======================================================\n")
             
             # Process each pattern ONCE to find all matching files
@@ -1216,7 +1371,13 @@ class FileProcessor:
             # Finish progress display
             if progress:
                 print()  # New line after progress bar
-            
+
+            # Expand matched frames into their full image sequences
+            if self.copy_image_sequences:
+                dest_subdirs = self._expand_image_sequences(all_matched_files, exclude_patterns)
+            else:
+                dest_subdirs = {}
+
             # Now process each destination directory
             overall_result = 0
             for dest_idx, dest_dir in enumerate(self.dest_dirs):
@@ -1235,7 +1396,8 @@ class FileProcessor:
                 expanded_dest_dir = os.path.expanduser(dest_dir)
                 all_files_to_process = []
                 all_files_to_copy = []
-                
+                planned_dest_paths = set()
+
                 # Process found files for this destination
                 for pattern, (found_files, pattern_found) in all_matched_files.items():
                     if pattern_found:
@@ -1243,23 +1405,41 @@ class FileProcessor:
                             # Skip if this source path has already been processed
                             if src_path in self.unique_src_paths:
                                 continue
-                            
+
                             self.unique_src_paths.add(src_path)
-                            
+
                             filename = os.path.basename(src_path)
-                            dest_path = os.path.join(expanded_dest_dir, filename)
-                            
+                            dest_path = os.path.join(expanded_dest_dir, dest_subdirs.get(src_path, ''), filename)
+
+                            # Files with the same name from different sources would overwrite
+                            # each other, so keep the first. Compare case-insensitively since
+                            # many destination drives are case-insensitive.
+                            if dest_path.lower() in planned_dest_paths:
+                                self.duplicate_files += 1
+                                self.logger.log(f"  SKIPPED duplicate: {src_path} has the same destination "
+                                                f"as another file: {dest_path}", console=False)
+                                continue
+                            planned_dest_paths.add(dest_path.lower())
+
                             # Add file to processing list
                             all_files_to_process.append((src_path, dest_path))
-                            
+
                             # Check if file already exists in destination - use absolute paths
                             if not os.path.exists(os.path.abspath(dest_path)):
                                 all_files_to_copy.append((src_path, dest_path))
                                 self.logger.debug(f"Will copy: {src_path} -> {dest_path}")
-                            else:
+                            elif self._existing_file_matches(src_path, dest_path):
                                 self.existing_files += 1
                                 self.logger.log_existing(filename)
                                 self.logger.debug(f"File already exists: {dest_path}")
+                            else:
+                                # An incomplete earlier copy or a different file: copy over it
+                                self.replaced_files += 1
+                                all_files_to_copy.append((src_path, dest_path))
+                                # Dry runs only write to the console, so show planned replacements there
+                                action = 'WOULD REPLACE' if self.dry_run else 'REPLACING'
+                                self.logger.log(f"  {action}: {dest_path} (does not match {src_path})",
+                                                console=self.dry_run)
                 
                 # Calculate total size of files to copy (handle missing files gracefully)
                 total_size_bytes = 0
@@ -1321,6 +1501,78 @@ class FileProcessor:
             self.logger.log(f"Error: {str(e)}")
             self.logger.debug(traceback.format_exc())
             return 1
+
+    def _expand_image_sequences(self, all_matched_files: Dict[str, Tuple[List[str], bool]],
+                                exclude_patterns: List[str]) -> Dict[str, str]:
+        """
+        Replace matched frames of image sequences with every frame of their sequence.
+
+        Args:
+            all_matched_files: Dictionary mapping each pattern to (found_files, pattern_found),
+                updated in place
+            exclude_patterns: List of patterns to exclude
+
+        Returns:
+            Dictionary mapping each frame's source path to its destination subfolder
+        """
+        dest_subdirs = {}
+        sequence_frames = {}  # First frame path -> frames kept after filtering
+
+        for pattern, (found_files, pattern_found) in all_matched_files.items():
+            expanded_files = []
+            for src_path in found_files:
+                sequence = self.sequence_detector.detect(src_path)
+                if sequence is None:
+                    expanded_files.append(src_path)
+                    continue
+
+                # Several patterns can point into the same sequence; expand it once
+                sequence_key = sequence.frames[0]
+                if sequence_key not in sequence_frames:
+                    frames = [frame for frame in sequence.frames
+                              if frame == src_path or not self._is_filtered(frame, exclude_patterns)]
+                    sequence_frames[sequence_key] = frames
+                    self.image_sequences += 1
+                    self.image_sequence_frames += len(frames)
+                    self.logger.log(f"Image sequence: {sequence.name} ({len(frames)} frames, "
+                                    f"{sequence.first_frame}-{sequence.last_frame}) in "
+                                    f"{os.path.dirname(src_path)} -> {sequence.name}/")
+                    if sequence.missing_frames:
+                        plural = 's' if sequence.missing_frames != 1 else ''
+                        self.logger.log(f"  WARNING: {sequence.missing_frames} frame{plural} missing between "
+                                        f"{sequence.first_frame} and {sequence.last_frame}")
+
+                for frame in sequence_frames[sequence_key]:
+                    dest_subdirs[frame] = sequence.name
+                    expanded_files.append(frame)
+
+            all_matched_files[pattern] = (expanded_files, pattern_found)
+
+        return dest_subdirs
+
+    def _is_filtered(self, file_path: str, exclude_patterns: List[str]) -> bool:
+        """Apply the exclude patterns and size limit to a file, counting any it filters out."""
+        if exclude_patterns and self.file_finder._should_exclude(file_path, exclude_patterns):
+            self.file_finder.excluded_files += 1
+            return True
+        if self.max_size > 0:
+            try:
+                if self.file_finder._get_file_size_mb(file_path) > self.max_size:
+                    self.file_finder.size_exceeded_files += 1
+                    return True
+            except OSError:
+                return True
+        return False
+
+    def _existing_file_matches(self, src_path: str, dest_path: str) -> bool:
+        """Check whether a file already at the destination is a complete copy of its source."""
+        try:
+            if os.path.getsize(src_path) != os.path.getsize(dest_path):
+                return False
+        except OSError:
+            return False
+        # Size is the quick check; with verification enabled, compare hashes too
+        return not self.verify or self.file_copier.files_match(src_path, dest_path)
 
     def _validate_inputs(self):
         """Validate all input parameters."""
@@ -1460,13 +1712,19 @@ class FileProcessor:
                 f"Files found : {self.found_files}",
                 f"Files {'that would be ' if self.dry_run else ''}copied : {self.copied_files}",
                 f"Files {'that would be ' if self.dry_run else ''}skipped : {self.existing_files}",
+                f"Files {'that would be ' if self.dry_run else ''}replaced (did not match source): {self.replaced_files}",
+                f"Duplicate filenames skipped: {self.duplicate_files}",
                 f"Patterns with no matches: {self.missing_patterns}",
                 f"Files excluded by pattern: {self.excluded_files}",
                 f"Files excluded by size: {self.size_exceeded_files}",
                 f"Total data {'that would be ' if self.dry_run else ''}copied: {self.total_bytes_copied // (1024 * 1024)} MB",
                 f"Total elapsed time: {time_str}"
             ]
-            
+
+            # Add image sequence information if applicable
+            if self.image_sequences:
+                summary.insert(-1, f"Image sequences: {self.image_sequences} ({self.image_sequence_frames} frames)")
+
             # Add speed information if applicable
             if elapsed_time > 0 and self.total_bytes_copied > 0:
                 summary.append(f"Average Transfer Speed: {avg_speed:.2f} MB/s")
@@ -1511,7 +1769,7 @@ def parse_arguments():
     script_name = os.path.basename(sys.argv[0])
 
     parser = argparse.ArgumentParser(
-        description="File Search and Copy Utility v3.1",
+        description="File Search and Copy Utility v3.3",
         formatter_class=argparse.RawTextHelpFormatter,
         epilog=f"""Examples:
   Using a simple file list:
@@ -1573,6 +1831,11 @@ def parse_arguments():
                         help='Perform a dry run (no actual file copying)')
     parser.add_argument('--first-match-only', dest='first_match_only', action='store_true',
                    help='Only use the first match found for each pattern')
+    parser.add_argument('--image-sequences', dest='copy_image_sequences', action='store_true', default=True,
+                        help='If a matched file is one frame of an image sequence in its folder,\n'
+                             'copy the full sequence into a subfolder (default: on)')
+    parser.add_argument('--no-image-sequences', dest='copy_image_sequences', action='store_false',
+                        help='Copy only the matched files, not the image sequences they belong to')
     
     # New advanced options
     parser.add_argument('--verify', dest='verify', action='store_true',
