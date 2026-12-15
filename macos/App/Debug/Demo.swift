@@ -6,7 +6,9 @@ import Foundation
 /// Puts the window into a known state for screenshots, in debug builds only.
 ///
 /// Launch with `-demo <name>`. Runs are scripted: nothing is searched for or copied, and the real
-/// settings are neither read nor written.
+/// settings are neither read nor written. The one exception is `real`, which runs the engine on a
+/// small folder of files it makes in the temporary folder. Add `-tab <name>` to choose the results
+/// list shown once the run has ended.
 enum Demo: String {
     /// As on first launch.
     case empty
@@ -20,6 +22,8 @@ enum Demo: String {
     case burnin
     /// After a run that could not copy some files.
     case failed
+    /// After a real copy, done by the engine, of a few small files made for the purpose.
+    case real
 
     static var requested: Demo? {
         UserDefaults.standard.string(forKey: "demo").flatMap(Demo.init)
@@ -34,8 +38,12 @@ enum Demo: String {
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
 
-        let model = AppModel(store: SettingsStore(defaults: defaults), starter: starter)
+        let model = AppModel(store: SettingsStore(defaults: defaults), starter: self == .real ? Engine.start : starter)
         guard self != .empty else { return model }
+        if self == .real {
+            fillForRealRun(model.form)
+            return model
+        }
 
         let folders = [Self.cards.appendingPathComponent("Day 01 Card A"), Self.cards.appendingPathComponent("Day 01 Card B"),
                        Self.pulls, Self.backup]
@@ -61,8 +69,49 @@ enum Demo: String {
     func play(on model: AppModel) {
         switch self {
         case .empty, .ready, .burnin: break
-        case .running, .missing, .failed: model.start(.copy)
+        case .running, .missing, .failed, .real: model.start(.copy)
         }
+        if let tab = UserDefaults.standard.string(forKey: "tab").flatMap(ResultsTab.init) {
+            Task {
+                await model.currentRun?.value
+                model.resultsTab = tab
+            }
+        }
+    }
+
+    /// Makes a small shoot's worth of files and an EDL that asks for some of them.
+    private func fillForRealRun(_ form: JobForm) {
+        let top = URL(fileURLWithPath: "/private/tmp/CopyFileListDemo/Real")
+        try? FileManager.default.removeItem(at: top)
+        func write(_ path: String, _ text: String) {
+            let file = top.appendingPathComponent(path)
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data(text.utf8).write(to: file)
+        }
+        for clip in 1...6 {
+            write("Cards/Day 01 Card A/CLIPS/A001_C00\(clip)_2209AB.mov", String(repeating: "picture ", count: 4000 * clip))
+        }
+        write("Cards/Day 01 Card B/B001_C001_2209CD.mov", String(repeating: "picture ", count: 9000))
+        write("Cards/Sound/230915_T01.WAV", String(repeating: "sound ", count: 5000))
+        for frame in 1001...1008 {
+            write("Cards/VFX/sh010_comp_v02/sh010_comp_v02.\(frame).exr", String(repeating: "frame ", count: 3000))
+        }
+        var edl = "TITLE: REEL 3 v12\nFCM: NON-DROP FRAME\n"
+        let wanted = ["A001_C001_2209AB", "a001_c003_2209ab.mov", "A001_C005_2209AB", "B001_C001_2209CD", "230915_T01",
+                      "sh010_comp_v02.1004.exr", "A002_C014_22094F", "B001_C007_2209C3"]
+        for (number, name) in wanted.enumerated() {
+            edl += String(format: "%03d  AX V     C        01:00:00:00 01:00:05:00 01:00:00:00 01:00:05:00\n", number + 1)
+            edl += "* SOURCE FILE: \(name)\n"
+        }
+        write("Reel_3_v12.edl", edl)
+
+        form.addSources([top.appendingPathComponent("Cards")])
+        // Set directly: the folder is not there yet, and the run is what makes it
+        form.destinations = [top.appendingPathComponent("Edit/Pulls")]
+        form.logFile = top.appendingPathComponent("Logs/reel_3_pull.log").path
+        form.findMode = .edl
+        form.edlPath = top.appendingPathComponent("Reel_3_v12.edl").path
+        form.verify = true
     }
 
     private var starter: RunStarter {
