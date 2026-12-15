@@ -68,14 +68,13 @@ final class TempTree {
     /// Every file under a folder of the tree, as sorted paths relative to that folder. Hidden files are included.
     func listing(_ path: String = "") -> [String] {
         let top = url(path)
-        guard let walker = FileManager.default.enumerator(at: top, includingPropertiesForKeys: [.isRegularFileKey]) else {
-            return []
-        }
-        var found: [String] = []
-        for case let item as URL in walker {
-            guard (try? item.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-            found.append(String(item.path.dropFirst(top.path.count + 1)))
-        }
-        return found.sorted()
+        // Relative paths straight from the system: a walk gives `/private/var/...` paths, which do
+        // not start with the `/var/...` form of `root`.
+        let below = (try? FileManager.default.subpathsOfDirectory(atPath: top.path)) ?? []
+        return below.filter { item in
+            var isFolder: ObjCBool = false
+            return FileManager.default.fileExists(atPath: top.appendingPathComponent(item).path, isDirectory: &isFolder)
+                && !isFolder.boolValue
+        }.sorted()
     }
 }
