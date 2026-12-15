@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-File Search and Copy Utility v3.4
+File Search and Copy Utility v3.5
 ==================================
 This script searches for files in one or more source directories
 based on a list of filenames, by parsing an EDL file, or by reading the
@@ -194,7 +194,7 @@ class Logger:
         self._initialize_or_append_log(
             self.log_file, 
             "======================================================", 
-            f"{'NEW SESSION: ' if os.path.exists(self.log_file) else ''}File Search and Copy Operation v3.4 - {datetime.datetime.now()}"
+            f"{'NEW SESSION: ' if os.path.exists(self.log_file) else ''}File Search and Copy Operation v3.5 - {datetime.datetime.now()}"
         )
     
     def _initialize_or_append_log(self, log_path: str, header: str, session_header: str) -> None:
@@ -1971,7 +1971,7 @@ def parse_arguments():
     script_name = os.path.basename(sys.argv[0])
 
     parser = argparse.ArgumentParser(
-        description="File Search and Copy Utility v3.4",
+        description="File Search and Copy Utility v3.5",
         formatter_class=argparse.RawTextHelpFormatter,
         epilog=f"""Examples:
   Using a simple file list:

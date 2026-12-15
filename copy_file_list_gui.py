@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-File Search and Copy Utility GUI v1.3
+File Search and Copy Utility GUI v1.4
 =====================================
 A PyQt5 GUI frontend for the copy_file_list.py script.
 This application provides a user-friendly interface to:
@@ -1145,7 +1145,7 @@ def main():
 
         # Set application metadata
         app.setApplicationName("File Search and Copy Utility")
-        app.setApplicationVersion("1.0")
+        app.setApplicationVersion("1.4")
         
         # Create the main window
         main_window = CopyFileListGUI()

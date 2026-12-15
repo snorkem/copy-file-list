@@ -2,7 +2,7 @@
 
 A powerful tool for searching and copying files across multiple directories with support for EDL parsing, glob patterns, regex matching, and reading the file names burned into a video. Available in both CLI and GUI versions.
 
-**Version:** 3.4 (CLI) / 1.3 (GUI)
+**Version:** 3.5 (CLI) / 1.4 (GUI)
 
 ## Table of Contents
 - [Overview](#overview)
@@ -1134,6 +1134,12 @@ For issues, feature requests, or contributions, please refer to the main project
 ---
 
 ## Version History
+
+**v3.5 (CLI) / v1.4 (GUI):**
+- Burn-in: up to 12 boxes can be scanned (was 4), each with its own colour in the box window
+- Burn-in: spellings that differ only by case, spaces or look-alike characters (0/O, 1/I/l) are always merged into the one seen most across all boxes, so a name shown in more than one box is searched for once
+- Burn-in: finding the boxes automatically keeps every name field up to 12, and warns when it had to leave some out
+- Not in the zsh script, which stays at v2.9
 
 **v3.4 (CLI) / v1.3 (GUI):**
 - Video burn-in: read the file names burned into a video with OCR and search for them (`--burn-in`), from up to four boxes given with `--burn-in-box` or found automatically
