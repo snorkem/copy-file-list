@@ -1,5 +1,15 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-tests/
 .idea/
+.DS_Store
+
+# Generated test video (made on request, not used by the tests)
+tests/burnin_test_video.mp4
+
+# Swift and Xcode build output
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate
