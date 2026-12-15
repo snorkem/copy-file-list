@@ -37,6 +37,8 @@ public final class RunMonitor {
     nonisolated public enum State: Equatable, Sendable {
         case idle
         case running
+        /// The names read from a burn-in are being checked. Nothing is running.
+        case reviewing
         case finished(Outcome)
     }
 
@@ -86,12 +88,14 @@ public final class RunMonitor {
 
     /// Starts a run and follows it to its end.
     ///
+    /// - Parameter continuing: The run goes on from the one before it, as a copy does from the
+    ///   reading of its names, so the log on screen is added to and not started over.
     /// - Returns: A task that ends when the run has, or `nil` if a run is already going on.
     @discardableResult
-    public func start(_ options: RunOptions, kind: RunKind) -> Task<Void, Never>? {
+    public func start(_ options: RunOptions, kind: RunKind, continuing: Bool = false) -> Task<Void, Never>? {
         guard !isRunning else { return nil }
-        clear()
-        runNumber += 1
+        clear(keepingLog: continuing)
+        if !continuing { runNumber += 1 }
         self.kind = kind
         state = .running
         statusText = "Starting…"
@@ -141,13 +145,13 @@ public final class RunMonitor {
         }
     }
 
-    private func clear() {
+    private func clear(keepingLog: Bool) {
         phase = nil
         isCancelling = false
         detailText = ""
         fraction = nil
         currentFile = nil
-        logLines = []
+        if !keepingLog { logLines = [] }
         copied = []
         missing = []
         skipped = []
@@ -177,6 +181,23 @@ public final class RunMonitor {
         if outcome == .succeeded { fraction = 1 }
         statusText = endText(outcome)
         state = .finished(outcome)
+    }
+
+    // MARK: The review between reading a burn-in and copying
+
+    /// Shows that the names have been read and are waiting to be checked.
+    public func waitForReview() {
+        guard !isRunning else { return }
+        state = .reviewing
+        statusText = "Burn-in names read. Waiting for the review…"
+    }
+
+    /// Ends a run that stops at the review.
+    public func endAtReview(_ outcome: Outcome, saying text: String) {
+        guard !isRunning else { return }
+        state = .finished(outcome)
+        statusText = text
+        logLines.append(text)
     }
 
     // MARK: Events

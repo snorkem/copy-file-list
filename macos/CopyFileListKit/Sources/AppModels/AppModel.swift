@@ -23,6 +23,23 @@ nonisolated public enum ResultsTab: String, CaseIterable, Identifiable, Sendable
     }
 }
 
+/// A sheet over the main window. There is never more than one.
+public enum AppSheet: Identifiable {
+    case typedNames
+    case typedExcludes
+    case boxes(BurnInBoxes)
+    case review(NameReview)
+
+    public var id: String {
+        switch self {
+        case .typedNames: "names"
+        case .typedExcludes: "excludes"
+        case .boxes: "boxes"
+        case .review: "review"
+        }
+    }
+}
+
 /// What the main window works with: the form, the run it starts, and the settings it remembers.
 @Observable
 public final class AppModel {
@@ -31,6 +48,9 @@ public final class AppModel {
 
     /// Something to tell the user before a run can start. The window shows it and sets it back to `nil`.
     public var problem: String?
+
+    /// The sheet that is open, if any. The boxes and the review are closed with `closeBoxes` and `endReview`.
+    public var sheet: AppSheet?
 
     public var resultsTab: ResultsTab = .log
 
@@ -41,9 +61,19 @@ public final class AppModel {
     @ObservationIgnored public private(set) var currentRun: Task<Void, Never>?
 
     @ObservationIgnored private let store: SettingsStore
+    @ObservationIgnored private let openVideo: BoxesVideoOpener
 
-    public init(store: SettingsStore = SettingsStore(), starter: @escaping RunStarter) {
+    /// The run to start once the names read from a burn-in have been checked. Its input is filled in then.
+    @ObservationIgnored private var runAfterReview: (options: RunOptions, kind: RunKind, video: URL)?
+
+    /// - Parameters:
+    ///   - store: Where the settings are kept between launches.
+    ///   - openVideo: Opens a video for setting its burn-in boxes.
+    ///   - starter: Starts a run.
+    public init(store: SettingsStore = SettingsStore(), openVideo: @escaping BoxesVideoOpener = { try await BurnInPreview.open($0) },
+                starter: @escaping RunStarter) {
         self.store = store
+        self.openVideo = openVideo
         form = JobForm(settings: store.load())
         monitor = RunMonitor(starter: starter)
     }
@@ -51,12 +81,18 @@ public final class AppModel {
     /// Scan Only reads a burn-in, so it is offered only when a burn-in is what is being read.
     public var canScanOnly: Bool { form.findMode == .burnIn }
 
+    /// Whether a run can be started now. The Run menu works behind a sheet, so this has to ask for both.
+    public var canStart: Bool { !monitor.isRunning && sheet == nil }
+
     /// Starts a run from the form, or sets `problem` when the form is not ready.
     ///
-    /// - Returns: A task that ends when the run has, or `nil` if nothing was started.
+    /// A burn-in whose names are to be reviewed is read first, and the review is opened when that is
+    /// done. `endReview` then goes on with the run.
+    ///
+    /// - Returns: A task that ends when the run has, or when the review opens, or `nil` if nothing was started.
     @discardableResult
     public func start(_ kind: RunKind) -> Task<Void, Never>? {
-        guard !monitor.isRunning else { return nil }
+        guard canStart else { return nil }
         let options: RunOptions
         do {
             options = try form.runOptions(for: kind)
@@ -66,17 +102,96 @@ public final class AppModel {
         }
         saveSettings()
 
+        guard case .burnInVideo(let video, let boxes, scanOnly: false) = options.input, form.reviewNames else {
+            return follow(options, kind: kind)
+        }
+        // The scan is handed the folders too, though it only reads the video: a folder that is not
+        // there then stops it at once, and not after a long scan and a review.
+        var scan = options
+        scan.input = .burnInVideo(video, boxes: boxes, scanOnly: true)
+        return follow(scan, kind: kind) { [self] in
+            guard monitor.state == .finished(.succeeded) else { return }
+            let report = RunLog.Files(logFile: options.logFile).burnInReport
+            do {
+                sheet = .review(NameReview(report: try ScanReport.readReport(report), videoName: video.lastPathComponent))
+                runAfterReview = (options, kind, video)
+                monitor.waitForReview()
+            } catch {
+                let reason = "The names read from the burn-in could not be loaded: \(error.localizedDescription)"
+                monitor.endAtReview(.failed(reason), saying: reason)
+            }
+        }
+    }
+
+    /// Starts a run and shows the list that fits once it has ended.
+    private func follow(_ options: RunOptions, kind: RunKind, continuing: Bool = false,
+                        then next: (() -> Void)? = nil) -> Task<Void, Never>? {
         // The log is the live view of a run. When the run ends the list that most needs looking at
         // takes its place, unless another list was chosen in the meantime.
         resultsTab = .log
-        guard let run = monitor.start(options, kind: kind) else { return nil }
+        guard let run = monitor.start(options, kind: kind, continuing: continuing) else { return nil }
         lastLogFile = kind == .dryRun ? nil : options.logFile
         let task = Task {
             await run.value
             if resultsTab == .log { resultsTab = tabToShowAfterRun }
+            next?()
         }
         currentRun = task
         return task
+    }
+
+    // MARK: Reviewing the names of a burn-in
+
+    /// Closes the review, and goes on to search for the names kept or stops there.
+    ///
+    /// - Returns: A task that ends when the run has, or `nil` if none was started. The review stays
+    ///   open, and says why, when the names could not be saved.
+    @discardableResult
+    public func endReview(searching: Bool) -> Task<Void, Never>? {
+        guard case .review(let review) = sheet, let next = runAfterReview else { return nil }
+        guard searching else {
+            sheet = nil
+            runAfterReview = nil
+            monitor.endAtReview(.cancelled, saying: "Review cancelled. No files were copied.")
+            return nil
+        }
+
+        // As in the Python tool the names kept are written beside the log, and searched for with
+        // the matching rules of a burn-in
+        var options = next.options
+        let file = RunLog.Files(logFile: options.logFile).burnInReviewed
+        do {
+            try ScanReport.writeReviewedNames(review.names, videoPath: next.video.path, to: file)
+        } catch {
+            review.problem = "The names could not be saved: \(error.localizedDescription)"
+            return nil
+        }
+        options.input = .burnInNames(file)
+        sheet = nil
+        runAfterReview = nil
+        return follow(options, kind: next.kind, continuing: true)
+    }
+
+    // MARK: Setting the burn-in boxes
+
+    /// Opens the window for setting the boxes of the video in the form.
+    public func setBoxes() {
+        guard canStart else { return }
+        guard let video = JobForm.location(ofPath: form.videoPath) else {
+            problem = "Choose a video file."
+            return
+        }
+        let boxes = BurnInBoxes(video: video, boxes: form.boxes, opener: openVideo)
+        sheet = .boxes(boxes)
+        boxes.open()
+    }
+
+    /// Closes the window for setting the boxes, and keeps what was set or leaves the form as it was.
+    public func closeBoxes(keeping: Bool) {
+        guard case .boxes(let boxes) = sheet else { return }
+        boxes.close()
+        if keeping { form.boxes = boxes.boxes }
+        sheet = nil
     }
 
     public func saveSettings() {

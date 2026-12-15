@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Snapshot.applyAppearanceIfRequested()
         Demo.requested?.play(on: model)
         Snapshot.takeIfRequested()
+        Script.runIfRequested()
         #endif
     }
 

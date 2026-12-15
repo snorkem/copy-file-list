@@ -34,6 +34,8 @@ public final class RunLog: RunLogging {
         public let debug: URL
         public let burnInNames: URL
         public let burnInReport: URL
+        /// The burn-in names kept after they were checked.
+        public let burnInReviewed: URL
 
         public init(logFile: URL) {
             func beside(_ ending: String) -> URL {
@@ -45,6 +47,7 @@ public final class RunLog: RunLogging {
             debug = beside(".debug.txt")
             burnInNames = beside(".burnin.txt")
             burnInReport = beside(".burnin.csv")
+            burnInReviewed = beside(".burnin.reviewed.txt")
         }
     }
 

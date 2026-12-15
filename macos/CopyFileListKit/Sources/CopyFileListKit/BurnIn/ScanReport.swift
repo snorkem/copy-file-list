@@ -14,6 +14,12 @@ public enum ScanReport {
         try Data(text.utf8).write(to: file)
     }
 
+    /// Writes the names kept after they were checked, in the same form. A file already there is replaced.
+    public static func writeReviewedNames(_ names: [String], videoPath: String, to file: URL) throws {
+        let text = "# Names read from the burn-in of: \(videoPath) (reviewed)\n" + names.joined(separator: "\n") + "\n"
+        try Data(text.utf8).write(to: file)
+    }
+
     /// Writes a comma-separated report of every name read, including those merged or rejected.
     ///
     /// The rows are in the order the names were first read, then by box. A file already there is replaced.

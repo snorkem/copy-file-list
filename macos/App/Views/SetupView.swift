@@ -3,16 +3,12 @@ import SwiftUI
 
 /// The top of the window: where to search, where to copy to, what to look for and how.
 struct SetupView: View {
+    let model: AppModel
     @Bindable var form: JobForm
 
-    @State private var typing: TypedList?
-
-    /// The lists that can be typed in instead of chosen as a file.
-    private enum TypedList: String, Identifiable {
-        case names
-        case excludes
-
-        var id: String { rawValue }
+    init(model: AppModel) {
+        self.model = model
+        form = model.form
     }
 
     var body: some View {
@@ -43,28 +39,6 @@ struct SetupView: View {
                             }
                         }
                     }
-                }
-            }
-        }
-        .sheet(item: $typing) { list in
-            switch list {
-            case .names:
-                TypedListSheet(
-                    title: "Names to Find",
-                    instructions: "One name or pattern per line, such as A001_C002*.mov. Lines that start with # are ignored.",
-                    text: form.typedNames
-                ) { text in
-                    form.typedNames = text
-                    form.usesTypedNames = true
-                }
-            case .excludes:
-                TypedListSheet(
-                    title: "Files to Leave Out",
-                    instructions: "One pattern per line, such as *.tmp. Files whose names match are not copied.",
-                    text: form.typedExcludes
-                ) { text in
-                    form.typedExcludes = text
-                    form.usesTypedExcludes = !form.typedExcludeList.isEmpty
                 }
             }
         }
@@ -111,14 +85,14 @@ struct SetupView: View {
                 HStack(spacing: Spacing.related) {
                     Label("\(RunFormat.count(form.typedNameCount, "name")) typed in", systemImage: "text.alignleft")
                     Spacer()
-                    Button("Edit…") { typing = .names }
+                    Button("Edit…") { model.sheet = .typedNames }
                     Button("Use a File…") { chooseFileList() }
                 }
             } else {
                 HStack(spacing: Spacing.related) {
                     PathField(prompt: "A text file with one name or pattern per line", text: $form.fileListPath)
                     Button("Choose…") { chooseFileList() }
-                    Button("Type Names…") { typing = .names }
+                    Button("Type Names…") { model.sheet = .typedNames }
                 }
             }
         case .edl:
@@ -141,8 +115,7 @@ struct SetupView: View {
                     }
                 }
                 HStack(spacing: 12) {
-                    Button("Set Boxes…") {}
-                        .disabled(true)
+                    Button("Set Boxes…") { model.setBoxes() }
                         .help("Mark where the names are in the frame. With no boxes set, the app finds them itself.")
                     Text(form.boxesSummary)
                         .foregroundStyle(.secondary)
@@ -200,7 +173,7 @@ struct SetupView: View {
             HStack(spacing: Spacing.related) {
                 Label("\(RunFormat.count(form.typedExcludeCount, "pattern")) typed in", systemImage: "text.alignleft")
                 Spacer()
-                Button("Edit…") { typing = .excludes }
+                Button("Edit…") { model.sheet = .typedExcludes }
                 Button("Clear") {
                     form.usesTypedExcludes = false
                     form.typedExcludes = ""
@@ -214,7 +187,7 @@ struct SetupView: View {
                         form.excludePath = file.displayPath
                     }
                 }
-                Button("Type Patterns…") { typing = .excludes }
+                Button("Type Patterns…") { model.sheet = .typedExcludes }
             }
         }
     }

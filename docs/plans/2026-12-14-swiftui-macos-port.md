@@ -655,5 +655,11 @@ M6, `BurnIn/`: `Box` (with `Box.maxCount = 12`, parsing, formatting, validation)
   search), and look again when a drive comes or goes, when the app comes to the front and when
   a run ends. Still to do, together with the burn-in screens: clicking through the window by
   hand. Whole suite: 792 engine tests and 83 model tests.
-- [ ] M9 Burn-in screens
+- [x] M9 Burn-in screens (2026-12-15): the boxes window (draw, move, resize, delete, Auto-Detect, live
+  read per box, frame slider) and the review window (tick, correct, add, remove), and the scan, review,
+  copy flow. Both windows can be resized. 801 engine tests and 145 model tests pass. Also tried in the
+  running app, in light and dark: every box edit, correcting and adding names, Return and Escape while
+  editing, a scan reviewed and copied on the Python test video, and the slider on a 25-minute HD clip.
+  Debug builds can press, drag and type in their own windows (`-script`). Not tried: macOS 14 itself;
+  its way of sizing the two windows was only forced on macOS 27.
 - [ ] M10 Finish

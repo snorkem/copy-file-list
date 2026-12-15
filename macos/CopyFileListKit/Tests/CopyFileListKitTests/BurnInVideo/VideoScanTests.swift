@@ -94,7 +94,7 @@ struct VideoScanTests {
     }
 
     @Test func findsTheNameBoxesAndNotTheTimecode() async throws {
-        let fields = try await VideoScan.findBoxes(in: try await clip(), sampleCount: 9)
+        let fields = try await BurnInPreview.open(try await clip()).findBoxes(sampleCount: 9).fields
 
         #expect(fields.count == 2)
         guard fields.count == 2 else { return }
@@ -105,6 +105,18 @@ struct VideoScanTests {
         #expect(bottom.left <= 40 && bottom.top <= 635 && bottom.bottom >= 665, "\(bottom)")
         #expect(top.right < 980 && bottom.right < 980)
         #expect(fields.allSatisfy { $0.kind == .name })
+    }
+
+    @Test func aFrameOfARealVideoIsShownInColourAndItsNamesCanBeRead() async throws {
+        let preview = try await BurnInPreview.open(try await clip())
+        #expect(preview.frameSize == CGSize(width: Self.size.width, height: Self.size.height))
+
+        let frame = try #require(try await preview.frame(at: preview.frameCount / 2))
+        #expect(frame.picture.width == Self.size.width && frame.picture.height == Self.size.height)
+        #expect(frame.picture.colorSpace?.model == .rgb)
+
+        let names = try await preview.names(in: frame, boxes: [Self.topBox, Self.bottomBox])
+        #expect(names.map(folded) == [folded([Self.shots[1].0]), folded([Self.shots[1].1])], "\(names)")
     }
 
     @Test func withNoBoxesGivenItFindsThemAndReadsTheSameNames() async throws {

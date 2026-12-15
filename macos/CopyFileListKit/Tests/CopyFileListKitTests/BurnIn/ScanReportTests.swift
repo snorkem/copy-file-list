@@ -22,6 +22,15 @@ import Testing
         String(decoding: try Data(contentsOf: file), as: UTF8.self)
     }
 
+    @Test func reviewedNamesAreWrittenAsThePythonWindowWritesThem() throws {
+        let folder = try TempTree()
+        let file = folder.url("pull.log.burnin.reviewed.txt")
+        try ScanReport.writeReviewedNames(["B002_C001.mov", "A001 C002.mov"], videoPath: "/media/reference.mov", to: file)
+
+        #expect(try text(of: file) == "# Names read from the burn-in of: /media/reference.mov (reviewed)\nB002_C001.mov\nA001 C002.mov\n")
+        #expect(try NameList.load(file) == ["B002_C001.mov", "A001 C002.mov"])
+    }
+
     // MARK: Ported from tests/test_burnin_rules.py
 
     @Test func namesFileReadsBackAsAFileList() throws {

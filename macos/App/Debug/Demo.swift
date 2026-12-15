@@ -6,8 +6,8 @@ import Foundation
 /// Puts the window into a known state for screenshots, in debug builds only.
 ///
 /// Launch with `-demo <name>`. Runs are scripted: nothing is searched for or copied, and the real
-/// settings are neither read nor written. The exceptions are `real` and `realburnin`, which run
-/// the engine on a small folder of files they make in the temporary folder. Add `-tab <name>` to
+/// settings are neither read nor written. The exceptions are `real`, `realburnin` and `boxes`, which
+/// use the engine on a small folder of files they make in the temporary folder. Add `-tab <name>` to
 /// choose the results list shown once the run has ended, and `-run scan` or `-run dry` to start a
 /// Scan Only or a Dry Run in place of a copy.
 enum Demo: String {
@@ -28,6 +28,8 @@ enum Demo: String {
     /// A real run, done by the engine, that reads its names from the video given with
     /// `-demoVideo <path>`: the Python tool's burn-in test video, which holds ten names.
     case realburnin
+    /// Setting the burn-in boxes of the video given with `-demoVideo <path>`.
+    case boxes
 
     static var requested: Demo? {
         UserDefaults.standard.string(forKey: "demo").flatMap(Demo.init)
@@ -42,14 +44,14 @@ enum Demo: String {
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
 
-        let usesEngine = self == .real || self == .realburnin
+        let usesEngine = self == .real || self == .realburnin || self == .boxes
         let model = AppModel(store: SettingsStore(defaults: defaults), starter: usesEngine ? Engine.start : starter)
         guard self != .empty else { return model }
         if self == .real {
             fillForRealRun(model.form)
             return model
         }
-        if self == .realburnin {
+        if self == .realburnin || self == .boxes {
             fillForRealBurnIn(model.form)
             return model
         }
@@ -79,6 +81,7 @@ enum Demo: String {
         switch self {
         case .empty, .ready, .burnin: break
         case .running, .missing, .failed, .real: model.start(.copy)
+        case .boxes: model.setBoxes()
         case .realburnin:
             switch UserDefaults.standard.string(forKey: "run") {
             case "scan": model.start(.scanOnly)

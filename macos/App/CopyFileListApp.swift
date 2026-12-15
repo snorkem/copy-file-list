@@ -24,12 +24,12 @@ struct RunCommands: Commands {
         CommandMenu("Run") {
             Button("Copy") { model.start(.copy) }
                 .keyboardShortcut("r")
-                .disabled(model.monitor.isRunning)
+                .disabled(!model.canStart)
             Button("Dry Run") { model.start(.dryRun) }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(model.monitor.isRunning)
+                .disabled(!model.canStart)
             Button("Scan Only") { model.start(.scanOnly) }
-                .disabled(model.monitor.isRunning || !model.canScanOnly)
+                .disabled(!model.canStart || !model.canScanOnly)
             Divider()
             Button("Cancel") { model.monitor.cancel() }
                 .keyboardShortcut(".")

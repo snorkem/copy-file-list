@@ -67,7 +67,7 @@ struct RunBar: View {
     @ViewBuilder
     private var statusIcon: some View {
         switch monitor.state {
-        case .idle, .running:
+        case .idle, .running, .reviewing:
             EmptyView()
         case .finished(.succeeded):
             if (monitor.summary?.namesMissing ?? 0) > 0 {

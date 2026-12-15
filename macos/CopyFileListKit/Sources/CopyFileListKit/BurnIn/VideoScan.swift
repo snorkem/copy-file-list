@@ -44,26 +44,4 @@ public enum VideoScan {
                                           isCancelled: isCancelled)
         }
     }
-
-    /// Finds the burn-in boxes that hold names, without scanning the video.
-    ///
-    /// - Parameters:
-    ///   - video: The video file.
-    ///   - sampleCount: How many frames to look at.
-    ///   - reader: Finds and reads the text.
-    ///   - onStep: Called from the search's thread as it goes.
-    /// - Returns: Up to `Box.maxCount` name fields, sorted top to bottom, then left to right.
-    public static func findBoxes(in video: URL, sampleCount: Int = FieldDetector.sampleCount,
-                                 reader: any TextReader = VisionTextReader(),
-                                 onStep: @escaping @Sendable (Step) -> Void = { _ in }) async throws -> [DetectedField] {
-        let frames = try await VideoFrames.open(video)
-        return try await onOwnThread { isCancelled in
-            onStep(.preparingTextRecognition)
-            try reader.prepare()
-            onStep(.findingBoxes(done: 0, of: sampleCount))
-            return try FieldDetector.detectBoxes(in: frames, reader: reader, sampleCount: sampleCount,
-                                                 progress: { onStep(.findingBoxes(done: $0, of: $1)) },
-                                                 isCancelled: isCancelled)
-        }
-    }
 }

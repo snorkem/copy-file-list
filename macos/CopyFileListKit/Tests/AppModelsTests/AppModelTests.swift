@@ -189,4 +189,62 @@ import Testing
         model.form.findMode = .burnIn
         #expect(model.canScanOnly)
     }
+
+    // MARK: Sheets
+
+    @Test func nothingCanBeStartedWhileASheetIsOpen() {
+        let started = OSAllocatedUnfairLock(initialState: [RunOptions]())
+        let (model, defaults, name) = makeModel(started: started)
+        defer { defaults.removePersistentDomain(forName: name) }
+        fill(model.form)
+        #expect(model.canStart)
+
+        // The Run menu and its shortcuts still work behind a sheet
+        model.sheet = .typedNames
+        #expect(!model.canStart)
+        #expect(model.start(.copy) == nil)
+        #expect(started.withLock { $0.isEmpty })
+    }
+
+    @Test func settingBoxesNeedsAVideo() {
+        let (model, defaults, name) = makeModel()
+        defer { defaults.removePersistentDomain(forName: name) }
+        model.form.findMode = .burnIn
+        model.setBoxes()
+        #expect(model.sheet == nil)
+        #expect(model.problem == "Choose a video file.")
+    }
+
+    @Test func theBoxesSetAreKeptOnlyWhenTheWindowIsClosedWithOK() throws {
+        let name = "copyfilelist-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let model = AppModel(store: SettingsStore(defaults: defaults), openVideo: { _ in FakeBoxesVideo() }) { _ in
+            RunHandle(events: AsyncThrowingStream { $0.finish() }, cancel: {})
+        }
+        model.form.findMode = .burnIn
+        model.form.videoPath = "/Volumes/Edit/reference.mov"
+        let first = Box(x: 0.1, y: 0.1, width: 0.4, height: 0.1)
+        model.form.boxes = [first]
+        func boxesWindow() throws -> BurnInBoxes {
+            var window: BurnInBoxes?
+            if case .boxes(let open) = model.sheet { window = open }
+            return try #require(window, "The boxes window is not open")
+        }
+
+        model.setBoxes()
+        #expect(try boxesWindow().boxes == [first])
+        #expect(try boxesWindow().video.path == "/Volumes/Edit/reference.mov")
+        try boxesWindow().clear()
+        model.closeBoxes(keeping: false)
+        #expect(model.sheet == nil)
+        #expect(model.form.boxes == [first])
+
+        model.setBoxes()
+        try boxesWindow().clear()
+        model.closeBoxes(keeping: true)
+        #expect(model.sheet == nil)
+        #expect(model.form.boxes.isEmpty)
+        #expect(model.form.boxesSummary == "Burn-in boxes: found automatically")
+    }
 }

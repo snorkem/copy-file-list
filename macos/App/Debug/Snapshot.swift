@@ -47,7 +47,7 @@ enum Snapshot {
         return url.deletingLastPathComponent().appendingPathComponent(name).appendingPathExtension(url.pathExtension).path
     }
 
-    private static func save(_ window: NSWindow, to path: String) {
+    static func save(_ window: NSWindow, to path: String) {
         // The frame view, so that the title bar and toolbar are in the picture
         guard let view = window.contentView?.superview ?? window.contentView,
               let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }

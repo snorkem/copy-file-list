@@ -17,7 +17,7 @@ struct MainWindow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SetupView(form: model.form)
+            SetupView(model: model)
                 .disabled(model.monitor.isRunning)
                 .padding(Spacing.margin)
             Divider()
@@ -31,6 +31,36 @@ struct MainWindow: View {
         .background(WindowCloseGuard(isRunning: model.monitor.isRunning))
         .alert(model.problem ?? "", isPresented: problemIsShown) {
             Button("OK") {}
+        }
+        .sheet(item: $model.sheet) { sheet in
+            switch sheet {
+            case .typedNames: typedNames
+            case .typedExcludes: typedExcludes
+            case .boxes(let boxes): BurnInBoxesSheet(boxes: boxes, close: model.closeBoxes)
+            case .review(let review): ReviewNamesSheet(review: review) { model.endReview(searching: $0) }
+            }
+        }
+    }
+
+    private var typedNames: some View {
+        TypedListSheet(
+            title: "Names to Find",
+            instructions: "One name or pattern per line, such as A001_C002*.mov. Lines that start with # are ignored.",
+            text: model.form.typedNames
+        ) { text in
+            model.form.typedNames = text
+            model.form.usesTypedNames = true
+        }
+    }
+
+    private var typedExcludes: some View {
+        TypedListSheet(
+            title: "Files to Leave Out",
+            instructions: "One pattern per line, such as *.tmp. Files whose names match are not copied.",
+            text: model.form.typedExcludes
+        ) { text in
+            model.form.typedExcludes = text
+            model.form.usesTypedExcludes = !model.form.typedExcludeList.isEmpty
         }
     }
 

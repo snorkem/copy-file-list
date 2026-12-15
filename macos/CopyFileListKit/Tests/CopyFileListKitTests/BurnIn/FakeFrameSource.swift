@@ -2,7 +2,7 @@ import CopyFileListKit
 import Foundation
 
 /// Stands in for a video, serving frames held in memory, after the `FakeReader` of `tests/burnin_helpers.py`.
-final class FakeFrameSource: FrameSource {
+final class FakeFrameSource: FrameSource, @unchecked Sendable {
     let frames: [FrameImage]
     let frameRate: Double
 
