@@ -18,6 +18,16 @@ enum Snapshot {
         return given > 0 ? given : 2
     }
 
+    /// Shows the app in light or dark mode whatever the Mac is set to, from `-appearance dark`
+    /// or `-appearance light`.
+    static func applyAppearanceIfRequested() {
+        switch UserDefaults.standard.string(forKey: "appearance") {
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        default: break
+        }
+    }
+
     static func takeIfRequested() {
         guard let path = requestedPath else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {

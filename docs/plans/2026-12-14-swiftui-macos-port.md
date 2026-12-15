@@ -644,6 +644,16 @@ M6, `BurnIn/`: `Box` (with `Box.maxCount = 12`, parsing, formatting, validation)
 - [x] M7 Burn-in on real video (2026-12-15): frames through AVFoundation, text through Vision,
   the scan of a real file, and burn-in as the source of names for a run (copy, scan only, dry
   run, cancel). Compared with the Python tool on 19 scans. Whole suite: 792 engine tests and 78 model tests.
-- [ ] M8 The app
+- [x] M8 The app (2026-12-15): the main window on the real engine: both folder lists, the three
+  ways to say what to find, the options, the log file, Copy, Dry Run and Scan Only, progress,
+  the five result lists, cancel, the Run menu, and settings remembered between launches. Checked
+  by drawing the window in each state, in light and dark mode, and with real runs inside the
+  app: an EDL copy, and a burn-in copy and a Scan Only from the Python test video. Found that
+  way and fixed: a folder to copy to that did not exist yet was marked "Not connected", and
+  stayed so after the run had made it. The lists now tell a drive that is not plugged in from a
+  folder that is missing ("Will be created" for a folder to copy to, "Not found" for one to
+  search), and look again when a drive comes or goes, when the app comes to the front and when
+  a run ends. Still to do, together with the burn-in screens: clicking through the window by
+  hand. Whole suite: 792 engine tests and 83 model tests.
 - [ ] M9 Burn-in screens
 - [ ] M10 Finish

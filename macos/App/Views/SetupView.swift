@@ -77,6 +77,7 @@ struct SetupView: View {
         HStack(alignment: .top, spacing: 10) {
             FolderList(
                 title: "Search in",
+                use: .search,
                 prompt: "Drop the folders to search here,\nor add them with +",
                 panelMessage: "Choose the folders to search. Their subfolders are searched too.",
                 folders: form.sources,
@@ -90,6 +91,7 @@ struct SetupView: View {
                 .accessibilityHidden(true)
             FolderList(
                 title: "Copy to",
+                use: .copyTo,
                 prompt: "Drop the folders to copy to here,\nor add them with +",
                 panelMessage: "Choose the folders to copy to. Every folder gets every file found.",
                 folders: form.destinations,

@@ -6,9 +6,10 @@ import Foundation
 /// Puts the window into a known state for screenshots, in debug builds only.
 ///
 /// Launch with `-demo <name>`. Runs are scripted: nothing is searched for or copied, and the real
-/// settings are neither read nor written. The one exception is `real`, which runs the engine on a
-/// small folder of files it makes in the temporary folder. Add `-tab <name>` to choose the results
-/// list shown once the run has ended.
+/// settings are neither read nor written. The exceptions are `real` and `realburnin`, which run
+/// the engine on a small folder of files they make in the temporary folder. Add `-tab <name>` to
+/// choose the results list shown once the run has ended, and `-run scan` or `-run dry` to start a
+/// Scan Only or a Dry Run in place of a copy.
 enum Demo: String {
     /// As on first launch.
     case empty
@@ -24,6 +25,9 @@ enum Demo: String {
     case failed
     /// After a real copy, done by the engine, of a few small files made for the purpose.
     case real
+    /// A real run, done by the engine, that reads its names from the video given with
+    /// `-demoVideo <path>`: the Python tool's burn-in test video, which holds ten names.
+    case realburnin
 
     static var requested: Demo? {
         UserDefaults.standard.string(forKey: "demo").flatMap(Demo.init)
@@ -38,10 +42,15 @@ enum Demo: String {
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
 
-        let model = AppModel(store: SettingsStore(defaults: defaults), starter: self == .real ? Engine.start : starter)
+        let usesEngine = self == .real || self == .realburnin
+        let model = AppModel(store: SettingsStore(defaults: defaults), starter: usesEngine ? Engine.start : starter)
         guard self != .empty else { return model }
         if self == .real {
             fillForRealRun(model.form)
+            return model
+        }
+        if self == .realburnin {
+            fillForRealBurnIn(model.form)
             return model
         }
 
@@ -70,6 +79,12 @@ enum Demo: String {
         switch self {
         case .empty, .ready, .burnin: break
         case .running, .missing, .failed, .real: model.start(.copy)
+        case .realburnin:
+            switch UserDefaults.standard.string(forKey: "run") {
+            case "scan": model.start(.scanOnly)
+            case "dry": model.start(.dryRun)
+            default: model.start(.copy)
+            }
         }
         if let tab = UserDefaults.standard.string(forKey: "tab").flatMap(ResultsTab.init) {
             Task {
@@ -107,10 +122,33 @@ enum Demo: String {
 
         form.addSources([top.appendingPathComponent("Cards")])
         // Set directly: the folder is not there yet, and the run is what makes it
-        form.destinations = [top.appendingPathComponent("Edit/Pulls")]
+        form.destinations = [top.appendingPathComponent("Edit/Pulls").standardizedFileURL]
         form.logFile = top.appendingPathComponent("Logs/reel_3_pull.log").path
         form.findMode = .edl
         form.edlPath = top.appendingPathComponent("Reel_3_v12.edl").path
+        form.verify = true
+    }
+
+    /// Makes files with eight of the ten names burned into the Python tool's test video, so a run
+    /// from that video finds most of them and reports two as missing.
+    private func fillForRealBurnIn(_ form: JobForm) {
+        let top = URL(fileURLWithPath: "/private/tmp/CopyFileListDemo/RealBurnIn")
+        try? FileManager.default.removeItem(at: top)
+        let onCards = ["A001_C002_2209AB.mov", "B002_C014_take3.mov", "GX014234.MP4", "Interview Cam B.MP4", "MVI_0011_S5B8.MXF",
+                       "230915_T01.WAV", "DRUMS_Tr12.wav", "MIX_FINAL_v03.wav"]
+        for (number, name) in onCards.enumerated() {
+            let folder = name.lowercased().hasSuffix("wav") ? "Sound" : "Day 01 Card A"
+            let file = top.appendingPathComponent("Cards/\(folder)/\(name)")
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data(String(repeating: "picture ", count: 3000 * (number + 1)).utf8).write(to: file)
+        }
+
+        form.addSources([top.appendingPathComponent("Cards")])
+        // Set directly: the folder is not there yet, and the run is what makes it
+        form.destinations = [top.appendingPathComponent("Edit/Pulls").standardizedFileURL]
+        form.logFile = top.appendingPathComponent("Logs/reel_3_pull.log").path
+        form.findMode = .burnIn
+        form.videoPath = UserDefaults.standard.string(forKey: "demoVideo") ?? ""
         form.verify = true
     }
 
