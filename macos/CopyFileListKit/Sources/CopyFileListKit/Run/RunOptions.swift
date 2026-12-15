@@ -57,7 +57,10 @@ public struct RunOptions: Sendable, Equatable {
     /// Files larger than this many megabytes are skipped. `nil` means no limit.
     public var maxSizeMB: Int?
 
-    /// Files whose names match any of these patterns are skipped.
+    /// A text file of patterns, one per line. Files whose names match any of them are skipped.
+    public var excludeFile: URL?
+
+    /// Patterns given directly, used as well as those in `excludeFile`.
     public var excludePatterns: [String]
 
     /// Report what would be copied without copying anything.
@@ -76,7 +79,7 @@ public struct RunOptions: Sendable, Equatable {
     public var debug: Bool
 
     public init(sources: [URL] = [], destinations: [URL] = [], logFile: URL, input: RunInput,
-                useRegex: Bool = false, maxSizeMB: Int? = nil, excludePatterns: [String] = [],
+                useRegex: Bool = false, maxSizeMB: Int? = nil, excludeFile: URL? = nil, excludePatterns: [String] = [],
                 dryRun: Bool = false, firstMatchOnly: Bool = false, copyImageSequences: Bool = true,
                 verify: Bool = false, debug: Bool = false) {
         self.sources = sources
@@ -85,6 +88,7 @@ public struct RunOptions: Sendable, Equatable {
         self.input = input
         self.useRegex = useRegex
         self.maxSizeMB = maxSizeMB
+        self.excludeFile = excludeFile
         self.excludePatterns = excludePatterns
         self.dryRun = dryRun
         self.firstMatchOnly = firstMatchOnly

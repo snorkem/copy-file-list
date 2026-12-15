@@ -17,6 +17,9 @@ targets:
       - path: App
     dependencies:
       - package: CopyFileListKit
+        products:
+          - CopyFileListKit
+          - AppModels
     scheme: {}
     settings:
       base:
