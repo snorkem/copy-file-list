@@ -17,6 +17,12 @@ public enum RunError: LocalizedError, Equatable {
     case fileMissing(InputKind, path: String)
     case fileUnreadable(InputKind, path: String)
 
+    /// A name in the list is not a regular expression the app can read.
+    case invalidPattern(String, reason: String)
+
+    /// An exclude pattern is not a regular expression the app can read.
+    case invalidExcludePattern(String, reason: String)
+
     public var errorDescription: String? {
         switch self {
         case .noSources: "No source directories specified"
@@ -25,6 +31,8 @@ public enum RunError: LocalizedError, Equatable {
         case .noDestinations: "No destination directories specified"
         case .fileMissing(let kind, let path): "\(kind.rawValue) does not exist: \(path)"
         case .fileUnreadable(let kind, let path): "\(kind.rawValue) is not readable: \(path)"
+        case .invalidPattern(let pattern, let reason): "Invalid regex pattern: \(pattern) - \(reason)"
+        case .invalidExcludePattern(let pattern, let reason): "Invalid exclude regex pattern: \(pattern) - \(reason)"
         }
     }
 }

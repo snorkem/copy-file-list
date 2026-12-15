@@ -160,7 +160,7 @@ public struct FileCopier: Sendable {
         defer { removePartialFile(partial.path) }
 
         do {
-            try Self.makeDirectories(CopyPath.parent(of: destination))
+            try CopyPath.makeDirectories(CopyPath.parent(of: destination))
             let size = try CopyVerifier.fileSize(file.source)
             // Whatever an earlier run left at the partial file's name goes first, so the data is
             // never written through it (it could be a link) and a locked leftover is no obstacle
@@ -183,18 +183,6 @@ public struct FileCopier: Sendable {
             log.log("  Error details: \(error.localizedDescription)", console: false)
             return .failed(error.localizedDescription)
         }
-    }
-
-    /// Makes a folder and any missing folders above it, failing where Python's `os.makedirs` would.
-    private static func makeDirectories(_ path: String) throws {
-        let parent = CopyPath.parent(of: path)
-        if !parent.isEmpty, parent != path, !CopyPath.exists(parent) {
-            try makeDirectories(parent)
-        }
-        guard mkdir(path, 0o777) != 0 else { return }
-        let code = errno
-        // The usual case: the folder is already there
-        guard CopyPath.isDirectory(path) else { throw CopyError.system(code: code, path: path) }
     }
 
     /// Copies a file's data and metadata to the partial file with the system's `copyfile`.

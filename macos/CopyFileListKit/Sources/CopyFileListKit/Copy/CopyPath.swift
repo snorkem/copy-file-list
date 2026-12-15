@@ -35,4 +35,18 @@ enum CopyPath {
         var status = stat()
         return stat(path, &status) == 0 && status.st_mode & S_IFMT == S_IFDIR
     }
+
+    /// Makes a folder and any missing folders above it, failing where Python's `os.makedirs` would.
+    ///
+    /// - Throws: `CopyError.system` naming the folder that could not be made.
+    static func makeDirectories(_ path: String) throws {
+        let parent = parent(of: path)
+        if !parent.isEmpty, parent != path, !exists(parent) {
+            try makeDirectories(parent)
+        }
+        guard mkdir(path, 0o777) != 0 else { return }
+        let code = errno
+        // The usual case: the folder is already there
+        guard isDirectory(path) else { throw CopyError.system(code: code, path: path) }
+    }
 }

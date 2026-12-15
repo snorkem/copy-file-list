@@ -65,7 +65,9 @@ public enum EDLParser {
             switch self {
             case .noSourceFields:
                 let fields = Format.inOrderTried.map(\.fieldName).joined(separator: " or ")
-                return "Error: EDL file does not contain any \(fields) fields\n"
+                // The Python text starts with "Error: ". The run puts that in front of every
+                // error it logs, so it is left off here and the log says it once
+                return "EDL file does not contain any \(fields) fields\n"
                     + "This EDL appears to be invalid or incomplete. Processing aborted."
             }
         }

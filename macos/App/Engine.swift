@@ -4,11 +4,14 @@ import Foundation
 
 /// Connects the window to the engine.
 enum Engine {
-    /// Starts a run. Until the engine's run loop is in place this reports that it is missing.
-    static let start: RunStarter = { _ in
-        struct NotBuilt: LocalizedError {
-            var errorDescription: String? { "The engine is not connected yet." }
-        }
-        return RunHandle(events: AsyncThrowingStream { $0.finish(throwing: NotBuilt()) }, cancel: {})
+    /// What the first line of a run log calls the program that wrote it.
+    nonisolated static let toolName: String = {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        return version.map { "Copy File List for macOS \($0)" } ?? "Copy File List for macOS"
+    }()
+
+    /// Starts a run in the background and hands back its events.
+    static let start: RunStarter = { options in
+        CopyRun(options: options, tool: toolName).start()
     }
 }

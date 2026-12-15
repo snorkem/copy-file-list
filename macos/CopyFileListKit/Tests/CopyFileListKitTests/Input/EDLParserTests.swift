@@ -2,8 +2,10 @@ import CopyFileListKit
 import Foundation
 import Testing
 
-/// The text the Python tool gives for an EDL with no source fields (copy_file_list.py, line 327).
-private let noFieldsMessage = "Error: EDL file does not contain any SOURCE FILE or FROM/TO CLIP NAME fields\n"
+/// The text the Python tool gives for an EDL with no source fields (copy_file_list.py, line 327),
+/// less the "Error: " it starts with. The run puts that in front of every error it logs, so the
+/// Python tool's own log says "Error: Error: EDL file ...".
+private let noFieldsMessage = "EDL file does not contain any SOURCE FILE or FROM/TO CLIP NAME fields\n"
     + "This EDL appears to be invalid or incomplete. Processing aborted."
 
 private let avidEDL = """
@@ -521,7 +523,7 @@ private func codePoints(_ names: [String]) -> [[UInt32]] {
             } catch let error as EDLParser.ParseError {
                 failures += 1
                 #expect(expected.names == nil, "\(sample.name): Swift threw and Python returned names")
-                #expect(error.errorDescription == expected.error, "\(sample.name)")
+                #expect("Error: " + (error.errorDescription ?? "") == expected.error, "\(sample.name)")
             }
         }
         // Guards against a sample set that only ever takes one path

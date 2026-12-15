@@ -209,26 +209,34 @@ macos/
   README.md                     Build, run and test instructions
   project.yml                   XcodeGen description of the app project
   CopyFileList.xcodeproj/       Generated from project.yml, committed
-  App/                          The SwiftUI app target
-    CopyFileListApp.swift
-    Models/                     AppModel, RunModel, BurnInBoxesModel, ReviewModel, StoredSettings
-    Views/                      MainWindow, FoldersSection, FindSection, OptionsSection, RunPanel,
-                                BurnInBoxesWindow, FramePreview, ReviewNamesSheet, NamesEditorSheet
+  App/                          The SwiftUI app target: windows only
+    CopyFileListApp.swift, AppDelegate.swift, Engine.swift (hands the engine to the models)
+    Views/                      MainWindow, SetupView, RunBar, ResultsView, PathField, and the
+                                burn-in windows (M9)
+    Debug/                      Demo states for screenshots (debug builds only)
     Resources/                  Assets (icon, accent colour)
-  CopyFileListKit/              The engine: a Swift package, no interface code
+  CopyFileListKit/              A Swift package with two libraries, neither with interface code
     Package.swift
-    Sources/CopyFileListKit/
-      Run/                      RunOptions, RunEvent, CopyRun, RunSummary
-      Logging/                  RunLog
-      Input/                    TextDecoding, FileList, ExcludeList, EDLParser
-      Search/                   NamePattern, FileIndex, FileFinder, LookAlike
-      Sequences/                ImageSequence
-      Copy/                     CopyPlanner, FileCopier, CopyVerifier, XXHash64, DiskSpace
+    Sources/CopyFileListKit/    The engine
+      Run/                      RunOptions, RunEvent, RunHandle, RunSummary, RunValidation,
+                                SummaryText, CopyRun
+      Logging/                  RunLogging, RunLog, RunClock
+      Input/                    TextDecoding, NameList, EDLParser
+      Search/                   NamePattern, FileIndex, FileFinder, SearchFilters, LookAlike
+      Sequences/                ImageSequence, ImageSequenceDetector, SequenceExpansion
+      Copy/                     CopyPlanner, FileCopier, CopyVerifier, XXHash64, DiskSpace,
+                                CopyPath, CopyError
       BurnIn/                   Box, NameCleanup, Timecode, VideoFrames, TextReader, VisionTextReader,
                                 BoxTracker, FieldDetector, BurnInScanner, ScanReport
+    Sources/AppModels/          What the windows show and decide, without the windows: AppModel,
+                                JobForm, JobSettings, SettingsStore, RunMonitor, RunFormat
     Tests/CopyFileListKitTests/
-      Support/                  TempTree, FakeTextReader, PretendFrames, ClipWriter, PythonReference
+      Support/                  TempTree, RecordingLog, ClipWriter, PythonReference
+    Tests/AppModelsTests/       The models, with scripted runs and with the real engine
 ```
+
+The app's models were first planned as `App/Models/`. They are a library in the package instead, so
+that `swift test` covers them without building the app.
 
 ## Engine design
 
@@ -377,6 +385,33 @@ Each of these gets a test in the milestone that owns the code.
 
 # Build notes
 
+## Found while building: more places the app differs from Python on purpose
+
+These came up after the plan was approved. Each follows the plan's rule of doing what the Python
+tool means to do. Say if any should go back to the Python way.
+
+- **A destination folder that cannot be made is skipped** and the other destinations are still
+  copied to, with the run ending as "finished with problems". Python stops the whole run there.
+- **A regular expression the app cannot read stops the run before it searches**, whether it is a
+  name in the list or an exclude pattern. Python warns about a name and treats it as not found,
+  and ignores a bad exclude pattern, which would copy files meant to be left out.
+- **A locked source file is copied**, and the copy stays locked. Python fails on it and leaves a
+  locked partial file behind.
+- **Accented names match however they are stored** (one character, or letter plus accent). Python
+  compares the stored characters, so a name typed one way misses a file stored the other way.
+  Copies keep the source's name byte for byte.
+- **Old text encodings**: a list or EDL that is not UTF-8 is read as Windows-1252 or Mac OS Roman,
+  whichever fits its accented letters better. Short files with one or two accented letters can go
+  either way; Windows-1252 is chosen when there is nothing to tell them apart.
+- **"First match only" inside one folder**: where a folder holds several matches, Python takes the
+  one the disk lists first and the app the first by name. Seen in a comparison run: for
+  `A001_C002` Python copied the `.wav` and the app the `.mov`.
+- **Free space**: when a destination is short, the available and required figures go in the log.
+  Python prints them to the terminal only.
+- **The log** names typed-in names as `File List: N names typed in`, writes the EDL "no source
+  fields" error once and without the doubled `Error: Error:`, and corrects the double space in
+  `===  Session:`.
+
 ## How the milestones are run
 
 M0 is built first and committed. M1, M2, M3, M4 and M6 do not depend on each other, so each is built by a separate helper in its own copy of the repo (a git worktree), against the contracts below, and merged back into `swiftui-macos-port` after review. M5 and M7 to M10 follow in order.
@@ -520,11 +555,12 @@ M6, `BurnIn/`: `Box` (with `Box.maxCount = 12`, parsing, formatting, validation)
 ## Progress
 
 - [x] M0 Skeleton (2026-12-15): package, shared types, test helpers, XcodeGen project, app that opens a window. 6 tests.
-- [ ] M1 Inputs
-- [ ] M2 Search
-- [ ] M3 Copy
-- [ ] M4 Image sequences
-- [ ] M5 A whole run
+- [x] M1 Inputs (2026-12-15): text decoding, name lists, EDL parser. 93 tests.
+- [x] M2 Search (2026-12-15): file index, name patterns, filters, finder, look-alikes. 143 tests.
+- [x] M3 Copy (2026-12-15): planner, copier, sampled verify, XXH64, free space. 129 tests.
+- [x] M4 Image sequences (2026-12-15): detector and expansion. 68 tests.
+- [x] M5 A whole run (2026-12-15): run log, checks before a run, summary, `CopyRun`, and the app's
+  models driven by the real engine. Whole suite: 537 engine tests and 77 model tests.
 - [ ] M6 Burn-in rules
 - [ ] M7 Burn-in on real video
 - [ ] M8 The app
