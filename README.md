@@ -131,7 +131,7 @@ The utility creates two log files:
    - Quick reference for troubleshooting
    - One filename per line
 
-With `--burn-in`, two more files are written next to the log (see [Video Burn-in](#8-video-burn-in-ocr)):
+With `--burn-in`, two more files are written next to the log (see [Video Burn-in](#2-video-burn-in-ocr)):
 
 - **Burn-in names** (`operations.log.burnin.txt`): the names read, one per line
 - **Burn-in report** (`operations.log.burnin.csv`): every name read, with where and when it was seen
@@ -177,7 +177,7 @@ Choose where the names to search for come from:
 
 - **File List:** a text file with one name or pattern per line (**Browse...**), or type the list with **Enter List...**. A typed list is saved to a temporary file in your home folder, which is deleted when the GUI closes.
 - **EDL File:** an EDL to take the source file names from (**Browse...**).
-- **Video Burn-in:** a video with the file names burned into the picture (**Browse...**). See [Video Burn-in](#8-video-burn-in-ocr) and [Example 10](#example-10-burn-in-in-the-gui).
+- **Video Burn-in:** a video with the file names burned into the picture (**Browse...**). See [Video Burn-in](#2-video-burn-in-ocr) and [Example 10](#example-10-burn-in-in-the-gui).
   - **Set Burn-in Boxes...** opens the video so you can draw a box around each burned-in name (up to 4), or find them with **Auto-Detect**. The table under the picture shows what is read in each box on the frame shown. The line below the video path shows how many boxes are set, or says they will be found automatically.
   - **Review Names Before Copying:** after the burn-in is read, show the names found so they can be checked and edited before any files are copied (default: on).
 
@@ -246,151 +246,7 @@ python copy_file_list.py \
     -l copy_log.txt
 ```
 
-### 2. Pattern Matching
-
-#### Glob Patterns (Default)
-
-Simple wildcards for flexible matching:
-
-| Pattern | Matches | Example |
-|---------|---------|---------|
-| `*` | Any characters | `*.mov` matches all MOV files |
-| `?` | Single character | `file_?.mp4` matches `file_1.mp4`, `file_A.mp4` |
-| `[abc]` | Character set | `file_[123].mp4` matches `file_1.mp4`, `file_2.mp4` |
-| `[0-9]` | Character range | `clip_[0-9][0-9].mov` matches `clip_00.mov` to `clip_99.mov` |
-
-**Example file list** (`patterns.txt`):
-```
-*.mp4
-*.mov
-interview_*.wav
-scene_[0-9][0-9]_take*.mov
-```
-
-#### Regular Expressions
-
-More powerful pattern matching with `-r` flag:
-
-| Pattern | Matches |
-|---------|---------|
-| `^.*\.mp4$` | All MP4 files |
-| `^interview_\d+\.mov$` | `interview_001.mov`, `interview_002.mov`, etc. |
-| `^scene_\d{2}_take\d+\.` | `scene_01_take1.mov`, `scene_05_take12.mp4` |
-| `(clip\|scene)_\d+` | Files starting with "clip" or "scene" followed by numbers |
-
-**Example regex file** (`regex_patterns.txt`):
-```
-^.*\.mov$
-^interview_\d+_[a-zA-Z]+\.wav$
-^B00[0-9]C[0-9]{3}.*\.mxf$
-```
-
-### 3. Multiple Source/Destination Directories
-
-**Multiple Sources:**
-Search across multiple drives or folders:
-```bash
-python copy_file_list.py \
-    -s /Volumes/Drive1 \
-    -s /Volumes/Drive2 \
-    -s /network/archive \
-    -d /output \
-    -f files.txt -l log.txt
-```
-
-**Multiple Destinations:**
-Copy to multiple locations simultaneously:
-```bash
-python copy_file_list.py \
-    -s /media/raw \
-    -d /project/media \
-    -d /backup/media \
-    -f files.txt -l log.txt
-```
-
-### 4. Dry-Run Mode
-
-Preview operations without copying:
-
-```bash
-python copy_file_list.py \
-    -s /source \
-    -d /dest \
-    -f files.txt \
-    -l log.txt \
-    -n  # Dry run flag
-```
-
-**Output shows:**
-```
-WOULD COPY: /source/file1.mp4 → /dest/file1.mp4
-WOULD COPY: /source/file2.mov → /dest/file2.mov
-MISSING: file3.wav (not found in any source directory)
-
-Dry run completed. No files were copied.
-```
-
-### 5. File Verification
-
-Ensure copied files are identical to originals:
-
-```bash
-python copy_file_list.py \
-    -s /source \
-    -d /dest \
-    -f files.txt \
-    -l log.txt \
-    --verify  # Enable verification
-```
-
-**Verification Process:**
-1. Copy file to a temporary file in the destination
-2. Compare file sizes
-3. Compute xxHash checksums
-4. Verify checksums match
-5. Move the temporary file into place, or delete it if verification failed
-6. Log verification result
-
-With `--verify`, files already in the destination with the right size are also hash-checked against the source, and copied again if they don't match.
-
-**Note:** Verification adds ~20-30% to total copy time but ensures data integrity.
-
-### 6. Resuming Interrupted Copies
-
-Each file is copied to a hidden temporary file (`.filename.partial`) next to its destination, and only renamed to its real name once the copy, and verification if enabled, has finished. If a copy is interrupted, the temporary file is removed, so nothing under the real name is ever half-written. Just run the same command again to finish the job.
-
-When a file with the same name is already in the destination:
-
-| Existing file | What happens |
-|---------------|--------------|
-| Same size as the source | Skipped and listed in the existing files log |
-| Different size | Copied over, logged as `REPLACING` (dry run: `WOULD REPLACE`) |
-
-If two source files would land on the same destination path (the same filename on two source drives), only the first is copied; the other is logged as `SKIPPED duplicate`.
-
-### 7. Image Sequences
-
-When a matched file is one frame of an image sequence, the whole sequence is copied into a subfolder named after it. This is on by default; turn it off with `--no-image-sequences` (CLI) or the **Copy Image Sequences** checkbox (GUI).
-
-For example, a Premiere Pro EDL that references `ZZ100_501.take_1.1001.exr` copies every frame of that sequence:
-
-```
-/dest/ZZ100_501.take_1/ZZ100_501.take_1.1001.exr
-/dest/ZZ100_501.take_1/ZZ100_501.take_1.1002.exr
-...
-```
-
-**How sequences are detected:**
-- Only these extensions are treated as frames: `exr`, `dpx`, `tif`, `tiff`, `png`, `tga`, `cin`, `dng`, `ari`. JPEG files are not, because numbered JPEGs are almost always individual photos.
-- The frame number is the last run of digits before the extension, so a version number earlier in the name (`shot_v002.1001.exr`) is part of the sequence name.
-- Frames must be in the same folder and share the name, extension and zero-padding width. At least two frames are needed.
-- Hidden files, including the `._` files macOS writes on exFAT drives, are ignored.
-- Missing frame numbers within the sequence are logged as a warning.
-- The subfolder is named after the part of the filename before the frame number. Frames named only by number (`0001.exr`) use the name of their source folder.
-
-Exclude patterns and `--max-size` apply to each frame.
-
-### 8. Video Burn-in (OCR)
+### 2. Video Burn-in (OCR)
 
 Reads the file names burned into a video (a reference export with source clip names on screen, for example) and searches for those files, as if the names had been typed into a file list. The names go through the same steps as a file list: exclude patterns, size limit, first match only, image sequences, verification and multiple destinations all apply.
 
@@ -439,6 +295,150 @@ python copy_file_list.py -s /Volumes/Media -d /Volumes/Output \
 - A name made mostly of look-alike characters (`IMG_1I0O.dng`) can be read with a character missing, which look-alike matching cannot repair. Check the review list or the report for names like that.
 - The reading rules have so far been tuned on generated test clips, not on a wide range of real burn-ins.
 - **The zsh script (`copy_file_list.sh`) does not have the burn-in features.** They are in the Python CLI and the GUI only. A names list written by the Python tool can be given to the zsh script with `-f`, without look-alike matching.
+
+### 3. Pattern Matching
+
+#### Glob Patterns (Default)
+
+Simple wildcards for flexible matching:
+
+| Pattern | Matches | Example |
+|---------|---------|---------|
+| `*` | Any characters | `*.mov` matches all MOV files |
+| `?` | Single character | `file_?.mp4` matches `file_1.mp4`, `file_A.mp4` |
+| `[abc]` | Character set | `file_[123].mp4` matches `file_1.mp4`, `file_2.mp4` |
+| `[0-9]` | Character range | `clip_[0-9][0-9].mov` matches `clip_00.mov` to `clip_99.mov` |
+
+**Example file list** (`patterns.txt`):
+```
+*.mp4
+*.mov
+interview_*.wav
+scene_[0-9][0-9]_take*.mov
+```
+
+#### Regular Expressions
+
+More powerful pattern matching with `-r` flag:
+
+| Pattern | Matches |
+|---------|---------|
+| `^.*\.mp4$` | All MP4 files |
+| `^interview_\d+\.mov$` | `interview_001.mov`, `interview_002.mov`, etc. |
+| `^scene_\d{2}_take\d+\.` | `scene_01_take1.mov`, `scene_05_take12.mp4` |
+| `(clip\|scene)_\d+` | Files starting with "clip" or "scene" followed by numbers |
+
+**Example regex file** (`regex_patterns.txt`):
+```
+^.*\.mov$
+^interview_\d+_[a-zA-Z]+\.wav$
+^B00[0-9]C[0-9]{3}.*\.mxf$
+```
+
+### 4. Multiple Source/Destination Directories
+
+**Multiple Sources:**
+Search across multiple drives or folders:
+```bash
+python copy_file_list.py \
+    -s /Volumes/Drive1 \
+    -s /Volumes/Drive2 \
+    -s /network/archive \
+    -d /output \
+    -f files.txt -l log.txt
+```
+
+**Multiple Destinations:**
+Copy to multiple locations simultaneously:
+```bash
+python copy_file_list.py \
+    -s /media/raw \
+    -d /project/media \
+    -d /backup/media \
+    -f files.txt -l log.txt
+```
+
+### 5. Dry-Run Mode
+
+Preview operations without copying:
+
+```bash
+python copy_file_list.py \
+    -s /source \
+    -d /dest \
+    -f files.txt \
+    -l log.txt \
+    -n  # Dry run flag
+```
+
+**Output shows:**
+```
+WOULD COPY: /source/file1.mp4 → /dest/file1.mp4
+WOULD COPY: /source/file2.mov → /dest/file2.mov
+MISSING: file3.wav (not found in any source directory)
+
+Dry run completed. No files were copied.
+```
+
+### 6. File Verification
+
+Ensure copied files are identical to originals:
+
+```bash
+python copy_file_list.py \
+    -s /source \
+    -d /dest \
+    -f files.txt \
+    -l log.txt \
+    --verify  # Enable verification
+```
+
+**Verification Process:**
+1. Copy file to a temporary file in the destination
+2. Compare file sizes
+3. Compute xxHash checksums
+4. Verify checksums match
+5. Move the temporary file into place, or delete it if verification failed
+6. Log verification result
+
+With `--verify`, files already in the destination with the right size are also hash-checked against the source, and copied again if they don't match.
+
+**Note:** Verification adds ~20-30% to total copy time but ensures data integrity.
+
+### 7. Resuming Interrupted Copies
+
+Each file is copied to a hidden temporary file (`.filename.partial`) next to its destination, and only renamed to its real name once the copy, and verification if enabled, has finished. If a copy is interrupted, the temporary file is removed, so nothing under the real name is ever half-written. Just run the same command again to finish the job.
+
+When a file with the same name is already in the destination:
+
+| Existing file | What happens |
+|---------------|--------------|
+| Same size as the source | Skipped and listed in the existing files log |
+| Different size | Copied over, logged as `REPLACING` (dry run: `WOULD REPLACE`) |
+
+If two source files would land on the same destination path (the same filename on two source drives), only the first is copied; the other is logged as `SKIPPED duplicate`.
+
+### 8. Image Sequences
+
+When a matched file is one frame of an image sequence, the whole sequence is copied into a subfolder named after it. This is on by default; turn it off with `--no-image-sequences` (CLI) or the **Copy Image Sequences** checkbox (GUI).
+
+For example, a Premiere Pro EDL that references `ZZ100_501.take_1.1001.exr` copies every frame of that sequence:
+
+```
+/dest/ZZ100_501.take_1/ZZ100_501.take_1.1001.exr
+/dest/ZZ100_501.take_1/ZZ100_501.take_1.1002.exr
+...
+```
+
+**How sequences are detected:**
+- Only these extensions are treated as frames: `exr`, `dpx`, `tif`, `tiff`, `png`, `tga`, `cin`, `dng`, `ari`. JPEG files are not, because numbered JPEGs are almost always individual photos.
+- The frame number is the last run of digits before the extension, so a version number earlier in the name (`shot_v002.1001.exr`) is part of the sequence name.
+- Frames must be in the same folder and share the name, extension and zero-padding width. At least two frames are needed.
+- Hidden files, including the `._` files macOS writes on exFAT drives, are ignored.
+- Missing frame numbers within the sequence are logged as a warning.
+- The subfolder is named after the part of the filename before the frame number. Frames named only by number (`0001.exr`) use the name of their source folder.
+
+Exclude patterns and `--max-size` apply to each frame.
 
 ---
 
@@ -796,7 +796,7 @@ If only the burn-in packages are missing, `--burn-in` stops with a message namin
 
 **Cause:** No boxes were given, and the automatic search found no text in the video that stays in one place and changes like a file name.
 
-**Solution:** Say where the names are. Use `--burn-in-box X,Y,W,H` (up to four times), or draw the boxes with **Set Burn-in Boxes...** in the GUI. See [Video Burn-in](#8-video-burn-in-ocr) for how a box is written.
+**Solution:** Say where the names are. Use `--burn-in-box X,Y,W,H` (up to four times), or draw the boxes with **Set Burn-in Boxes...** in the GUI. See [Video Burn-in](#2-video-burn-in-ocr) for how a box is written.
 
 ---
 
@@ -1007,7 +1007,7 @@ python copy_file_list.py -s /src -d /dst -f files.txt -l log.txt -p
 - Add ~20-30% to copy time (hash computation)
 
 **Reading a burn-in:**
-- Happens before any searching or copying, and depends on the computer, the frame size and how often the names change. See the limits under [Video Burn-in](#8-video-burn-in-ocr) for measured speeds.
+- Happens before any searching or copying, and depends on the computer, the frame size and how often the names change. See the limits under [Video Burn-in](#2-video-burn-in-ocr) for measured speeds.
 
 ### Memory Usage
 
