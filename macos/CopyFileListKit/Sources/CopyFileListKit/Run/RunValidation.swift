@@ -1,0 +1,85 @@
+import Foundation
+
+/// Why a run cannot start. The messages are those of the Python tool.
+public enum RunError: LocalizedError, Equatable {
+    /// What a run reads its names from.
+    public enum InputKind: String, Sendable {
+        case fileList = "File list"
+        case edl = "EDL file"
+        case burnInVideo = "Burn-in video"
+        case excludeFile = "Exclude file"
+    }
+
+    case noSources
+    case sourceMissing(path: String)
+    case sourceUnreadable(path: String)
+    case noDestinations
+    case fileMissing(InputKind, path: String)
+    case fileUnreadable(InputKind, path: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .noSources: "No source directories specified"
+        case .sourceMissing(let path): "Source directory does not exist: \(path)"
+        case .sourceUnreadable(let path): "Source directory is not readable: \(path)"
+        case .noDestinations: "No destination directories specified"
+        case .fileMissing(let kind, let path): "\(kind.rawValue) does not exist: \(path)"
+        case .fileUnreadable(let kind, let path): "\(kind.rawValue) is not readable: \(path)"
+        }
+    }
+}
+
+/// The checks made before a run does anything, in the order of the Python tool's `_validate_inputs`:
+/// sources, destinations, what to look for, then the exclude file.
+///
+/// A destination that does not exist is not a problem: the run creates it. A burn-in scan that only
+/// writes its names needs neither sources nor destinations.
+enum RunValidation {
+    static func check(_ options: RunOptions) throws {
+        let scanOnly: Bool
+        if case .burnInVideo(_, _, true) = options.input { scanOnly = true } else { scanOnly = false }
+        let manager = FileManager.default
+
+        if options.sources.isEmpty, !scanOnly {
+            throw RunError.noSources
+        }
+        for source in options.sources {
+            var isFolder: ObjCBool = false
+            guard manager.fileExists(atPath: source.path, isDirectory: &isFolder), isFolder.boolValue else {
+                throw RunError.sourceMissing(path: source.path)
+            }
+            guard manager.isReadableFile(atPath: source.path) else {
+                throw RunError.sourceUnreadable(path: source.path)
+            }
+        }
+
+        if options.destinations.isEmpty, !scanOnly {
+            throw RunError.noDestinations
+        }
+
+        switch options.input {
+        case .fileList(let file), .burnInNames(let file):
+            try checkFile(file, .fileList)
+        case .edl(let file):
+            try checkFile(file, .edl)
+        case .burnInVideo(let video, _, _):
+            try checkFile(video, .burnInVideo)
+        case .names:
+            break
+        }
+
+        if let exclude = options.excludeFile {
+            try checkFile(exclude, .excludeFile)
+        }
+    }
+
+    private static func checkFile(_ file: URL, _ kind: RunError.InputKind) throws {
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isFolder), !isFolder.boolValue else {
+            throw RunError.fileMissing(kind, path: file.path)
+        }
+        guard FileManager.default.isReadableFile(atPath: file.path) else {
+            throw RunError.fileUnreadable(kind, path: file.path)
+        }
+    }
+}
