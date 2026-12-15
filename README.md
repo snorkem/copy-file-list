@@ -1,8 +1,8 @@
 # File Search and Copy Utility - Usage Guide
 
-A powerful tool for searching and copying files across multiple directories with support for EDL parsing, glob patterns, and regex matching. Available in both CLI and GUI versions.
+A powerful tool for searching and copying files across multiple directories with support for EDL parsing, glob patterns, regex matching, and reading the file names burned into a video. Available in both CLI and GUI versions.
 
-**Version:** 3.3 (CLI) / 1.2 (GUI)
+**Version:** 3.4 (CLI) / 1.3 (GUI)
 
 ## Table of Contents
 - [Overview](#overview)
@@ -22,7 +22,7 @@ A powerful tool for searching and copying files across multiple directories with
 
 This utility searches for files across multiple source directories and copies them to destination directories. It's particularly useful for:
 
-- **Post-Production Workflows:** Extract files referenced in EDL (Edit Decision List) files
+- **Post-Production Workflows:** Extract files referenced in EDL (Edit Decision List) files, or named in the burn-in of a reference video
 - **Asset Management:** Copy files matching specific patterns from large media libraries
 - **Batch Operations:** Process hundreds or thousands of files automatically
 - **Archive Restoration:** Locate and copy files from backup drives
@@ -35,6 +35,7 @@ This utility searches for files across multiple source directories and copies th
 - Regular expressions
 - EDL file parsing (automatic source file extraction)
 - Image sequences (copies every frame when a matched file is one frame of a sequence)
+- Video burn-in (reads the file names burned into a video with OCR)
 
 ✅ **Robust File Handling:**
 - Multiple source directories (searches all)
@@ -66,13 +67,18 @@ python3 --version  # 3.7+
 
 # Install dependencies
 pip install xxhash chardet
+
+# Optional: only needed to read burn-in names from video (--burn-in)
+pip install -r requirements-ocr.txt
 ```
+
+The burn-in options also need the `src` folder that sits next to `copy_file_list.py`. The other options work with the script on its own.
 
 ### Basic Syntax
 
 ```bash
 python copy_file_list.py -s SOURCE_DIRS -d DEST_DIRS -l LOG_FILE \
-    (-f FILE_LIST | --edl EDL_FILE) [OPTIONS]
+    (-f FILE_LIST | --edl EDL_FILE | --burn-in VIDEO_FILE | --burn-in-names NAMES_FILE) [OPTIONS]
 ```
 
 ### Required Arguments
@@ -84,8 +90,10 @@ python copy_file_list.py -s SOURCE_DIRS -d DEST_DIRS -l LOG_FILE \
 | `-l, --log` | Log file path (will append if exists) | `-l operations.log` |
 | `-f, --file-list` | Text file with filenames/patterns (one per line) | `-f files.txt` |
 | `--edl` | EDL file to parse for source filenames | `--edl project.edl` |
+| `--burn-in` | Video whose burned-in file names are read and searched for | `--burn-in reference.mov` |
+| `--burn-in-names` | List of names written by `--burn-in`, after checking or editing it | `--burn-in-names log.txt.burnin.txt` |
 
-**Note:** You must specify **either** `-f` or `--edl`, not both.
+**Note:** You must specify exactly **one** of `-f`, `--edl`, `--burn-in` or `--burn-in-names`. `-s` and `-d` are not needed with `--burn-in-scan-only`.
 
 ### Optional Arguments
 
@@ -99,6 +107,8 @@ python copy_file_list.py -s SOURCE_DIRS -d DEST_DIRS -l LOG_FILE \
 | `--first-match-only` | Use only the first match found per pattern | Off |
 | `--image-sequences` | If a matched file is one frame of an image sequence in its folder, copy the full sequence into a subfolder | On |
 | `--no-image-sequences` | Copy only the matched files, not the image sequences they belong to | |
+| `--burn-in-box X,Y,W,H` | With `--burn-in`: where a burned-in name is in the frame, as fractions of the frame (can be repeated, up to 4) | Found automatically |
+| `--burn-in-scan-only` | With `--burn-in`: write the names found and stop, without searching or copying | Off |
 | `--verify` | Verify copied files (size + hash check) | Off |
 | `--debug` | Enable detailed debug logging | Off |
 
@@ -116,6 +126,11 @@ The utility creates two log files:
    - Quick reference for troubleshooting
    - One filename per line
 
+With `--burn-in`, two more files are written next to the log (see [Video Burn-in](#8-video-burn-in-ocr)):
+
+- **Burn-in names** (`operations.log.burnin.txt`): the names read, one per line
+- **Burn-in report** (`operations.log.burnin.csv`): every name read, with where and when it was seen
+
 ---
 
 ## GUI Version
@@ -125,6 +140,9 @@ The utility creates two log files:
 ```bash
 # Install GUI dependencies
 pip install PyQt5 xxhash chardet
+
+# Optional: only needed for the Video Burn-in input method
+pip install -r requirements-ocr.txt
 
 # Launch the GUI
 python copy_file_list_gui.py
@@ -150,6 +168,9 @@ The GUI is organized into tabs for easy navigation:
 **Input Method:**
 - **File List:** Select a text file with filenames/patterns
 - **EDL File:** Select an EDL file for automatic parsing
+- **Video Burn-in:** Select a video with burned-in file names (see [Video Burn-in](#8-video-burn-in-ocr))
+  - **Set Burn-in Boxes...** opens the video so you can draw a box around each burned-in name (up to 4), or find them with **Auto-Detect**. The table under the picture shows what is read in each box on the frame shown.
+  - ☑️ **Review Names Before Copying:** After the burn-in is read, show the names found so they can be checked and edited before any files are copied (default: on)
 
 #### 2. **Options Tab**
 
@@ -365,6 +386,56 @@ For example, a Premiere Pro EDL that references `ZZ100_501.take_1.1001.exr` copi
 - The subfolder is named after the part of the filename before the frame number. Frames named only by number (`0001.exr`) use the name of their source folder.
 
 Exclude patterns and `--max-size` apply to each frame.
+
+### 8. Video Burn-in (OCR)
+
+Reads the file names burned into a video (a reference export with source clip names on screen, for example) and searches for those files, as if the names had been typed into a file list. The names go through the same steps as a file list: exclude patterns, size limit, first match only, image sequences, verification and multiple destinations all apply.
+
+```bash
+# Find the burn-in boxes automatically, then search and copy
+python copy_file_list.py -s /Volumes/Media -d /Volumes/Output \
+    --burn-in reference.mov -l logs/burnin.log -p
+
+# Say where the names are (faster and more reliable), and only read the names
+python copy_file_list.py --burn-in reference.mov \
+    --burn-in-box 0.02,0.03,0.40,0.08 --burn-in-box 0.02,0.88,0.40,0.08 \
+    --burn-in-scan-only -l logs/burnin.log -p
+
+# Check or edit logs/burnin.log.burnin.txt, then search and copy
+python copy_file_list.py -s /Volumes/Media -d /Volumes/Output \
+    --burn-in-names logs/burnin.log.burnin.txt -l logs/burnin.log -p
+```
+
+**How the video is read:**
+- Every frame is checked. Each burn-in box is compared with the frame it was last read on, and OCR only runs when the text may have changed, plus a routine re-read every 12 frames. When one name replaces another, the new one is read on its first frame.
+- The comparison follows the pixels of the name itself, so the backing behind the text does not need to be solid. Names on a semi-transparent box, or with no box at all, are read the same way; picture moving behind them only causes some extra re-reads.
+- A name is used once it has been read on three frames in a row. Shorter flashes and readings that never settle are listed in the report as rejected, not searched for.
+- Timecodes and counters are left out, including ones inside a box you draw.
+
+**Burn-in boxes:**
+- Up to four boxes, each holding one name field. The names from all boxes go into one list.
+- A box is written as `X,Y,W,H`: left edge, top edge, width and height as fractions of the frame, so `0.02,0.03,0.40,0.08` starts 2% from the left and 3% from the top and is 40% of the frame wide and 8% high. The GUI writes these for you.
+- Leave room in the box for longer names than the one on screen.
+- With no boxes, the video is sampled for text that stays in the same place and changes like a file name. Text that never changes (a watermark) is only used when nothing else is found.
+
+**How names are matched to files:**
+- Matching ignores case. A name with an extension must match the whole filename; a name without one (many burn-ins show only the clip name) matches a file with that name and any extension.
+- OCR cannot always tell `0` from `O` or `1` from `I` and `l`, and sometimes drops a space. A name with no exact match is searched for again ignoring those differences. Each such match is logged as `LOOK-ALIKE MATCH` with the name read and the file used, and counted in the summary.
+- Brief misreadings of a name already on screen are merged into it rather than searched for separately. They are listed in the report as `merged into ...`.
+
+**Files written next to the log:**
+- `LOG.burnin.txt`: the names found, one per line, in the form of a file list. It can be edited and passed back with `--burn-in-names`.
+- `LOG.burnin.csv`: every name read, with its box, when it was first seen, how many frames it was on screen for, the OCR confidence, and whether it was accepted, merged or rejected.
+- Both are written in a dry run too, since they come from reading the video and not from copying.
+
+**In the GUI:** choose **Video Burn-in**, pick the video, and optionally **Set Burn-in Boxes...**. With **Review Names Before Copying** ticked, the names are read first and shown in a list where you can correct a name, untick names to leave out, tick a spelling that was set aside, or add a name by hand. Copying starts when you click **Continue**; the reviewed list is saved as `LOG.burnin.reviewed.txt`.
+
+**Limits to know about:**
+- Speed depends on the computer and on how often names change. On a 4-core machine, 1080p test clips with a name change every two seconds were read at about 45 frames per second with two boxes and 75 to 95 with one. Finding the boxes automatically adds roughly 20 seconds at the start.
+- A name on screen for fewer than three frames is not used. A name that appears in a box that was empty, with picture moving behind it, can be picked up as much as 12 frames late, so it needs to stay on screen for about 15 frames to be sure of being caught.
+- A name made mostly of look-alike characters (`IMG_1I0O.dng`) can be read with a character missing, which look-alike matching cannot repair. Check the review list or the report for names like that.
+- The reading rules have so far been tuned on generated test clips, not on a wide range of real burn-ins.
+- **The zsh script (`copy_file_list.sh`) does not have the burn-in features.** They are in the Python CLI and the GUI only. A names list written by the Python tool can be given to the zsh script with `-f`, without look-alike matching.
 
 ---
 
@@ -904,6 +975,7 @@ cat operations.log.missing.txt
 - `xxhash` (fast hash computation)
 - `chardet` (encoding detection for EDL files)
 - `PyQt5` (GUI only)
+- `opencv-python-headless`, `rapidocr`, `onnxruntime`, `numpy` (burn-in only; see `requirements-ocr.txt`)
 
 **Platforms:**
 - macOS
@@ -919,7 +991,7 @@ cat operations.log.missing.txt
 
 ## Running Tests
 
-The tests live in the `tests/` folder and cover both the Python CLI and the zsh script (zsh tests are skipped if zsh isn't installed).
+The tests live in the `tests/` folder and cover both the Python CLI and the zsh script (zsh tests are skipped if zsh isn't installed). The burn-in tests that read real text from video also need the packages in `requirements-ocr.txt`, and are skipped without them.
 
 ```bash
 pip install -r tests/requirements.txt
@@ -942,6 +1014,12 @@ For issues, feature requests, or contributions, please refer to the main project
 ---
 
 ## Version History
+
+**v3.4 (CLI) / v1.3 (GUI):**
+- Video burn-in: read the file names burned into a video with OCR and search for them (`--burn-in`), from up to four boxes given with `--burn-in-box` or found automatically
+- Names with no exact match are matched ignoring look-alike characters (0/O, 1/I/l), with each substitution logged
+- `--burn-in-scan-only` and `--burn-in-names` to check the names before copying; the GUI adds a box-drawing screen and a review screen
+- Not in the zsh script, which stays at v2.9
 
 **v3.3 (CLI) / v2.9 (zsh script) / v1.2 (GUI):**
 - Copy full image sequences into subfolders when a matched file is one frame of a sequence (`--image-sequences`, on by default)

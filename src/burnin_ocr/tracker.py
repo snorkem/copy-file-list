@@ -277,3 +277,20 @@ class BoxTracker:
             sighting = Sighting(name, self.box_index, first_frame, frames_seen, reads, confidence_sum / reads)
             (accepted if longest_run[lookalike_key(name)] >= self.MIN_RUN else rejected).append(sighting)
         return accepted, rejected
+
+
+def read_box(frame, box: Box, engine: OCREngine) -> List[Tuple[str, float]]:
+    """
+    Read the names in a burn-in box of a single frame.
+
+    Args:
+        frame: The frame as a BGR image
+        box: The box to read
+        engine: OCR engine to read it with
+
+    Returns:
+        List of (name, confidence) for each name found
+    """
+    tracker = BoxTracker(box, 0, engine)
+    tracker.process(0, frame)
+    return tracker._reads[0][1]

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-File Search and Copy Utility GUI v1.2
+File Search and Copy Utility GUI v1.3
 =====================================
 A PyQt5 GUI frontend for the copy_file_list.py script.
 This application provides a user-friendly interface to:
 - Select source directories
 - Select destination directory
-- Choose between file list or EDL file input
+- Choose between file list, EDL file or video burn-in input
+- Mark where the burned-in names are in a video, and review the names read
 - Configure various options
 - View console output in real-time
 - Track operation progress
@@ -19,6 +20,7 @@ import time
 import re
 import threading
 import queue
+import importlib
 from datetime import datetime
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
@@ -29,6 +31,27 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QSize, QProcess, QSettings
 from PyQt5.QtGui import QTextCursor, QFont, QIcon, QTextCharFormat, QColor
+
+
+# Folder beside this script holding the supporting modules
+SRC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src')
+
+
+def import_support(module):
+    """
+    Import a supporting module from the src folder.
+
+    Only the burn-in features use these modules, so they are imported when
+    needed and the rest of the program works without the folder.
+    """
+    if SRC_DIR not in sys.path:
+        sys.path.insert(0, SRC_DIR)
+    try:
+        return importlib.import_module(module)
+    except ModuleNotFoundError as e:
+        if e.name and e.name.split('.')[0] in ('gui', 'burnin_ocr'):
+            raise ImportError(f"The burn-in features need the 'src' folder that comes with this program: {SRC_DIR}")
+        raise
 
 
 class StreamReader(QThread):
@@ -224,6 +247,8 @@ class CopyFileListGUI(QMainWindow):
         self.temp_file_list_path = None
         self.temp_exclude_list_path = None
         self.last_selected_directory = os.path.expanduser("~")
+        self.burn_in_boxes = []  # Boxes set for the burn-in video; found automatically if empty
+        self.run_phase = None  # 'burn_in_scan' while names are read for review, then 'copy'
 
         # Create central widget and main layout
         self.central_widget = QWidget()
@@ -421,7 +446,7 @@ class CopyFileListGUI(QMainWindow):
         self.input_layout.addWidget(directories_group)
     
     def create_input_method_section(self):
-        """Create the section for selecting input method (file list or EDL)."""
+        """Create the section for selecting input method (file list, EDL or video burn-in)."""
         input_method_group = QGroupBox("Input Method")
         input_method_layout = QVBoxLayout(input_method_group)
         
@@ -431,13 +456,17 @@ class CopyFileListGUI(QMainWindow):
         file_list_radio = QRadioButton("File List")
         file_list_radio.setChecked(True)
         edl_file_radio = QRadioButton("EDL File")
+        burn_in_radio = QRadioButton("Video Burn-in")
+        burn_in_radio.setToolTip("Read the file names burned into a video and search for those files")
         
         self.input_method_buttons.addButton(file_list_radio, 0)
         self.input_method_buttons.addButton(edl_file_radio, 1)
+        self.input_method_buttons.addButton(burn_in_radio, 2)
         
         radio_layout = QHBoxLayout()
         radio_layout.addWidget(file_list_radio)
         radio_layout.addWidget(edl_file_radio)
+        radio_layout.addWidget(burn_in_radio)
         radio_layout.addStretch()
         input_method_layout.addLayout(radio_layout)
         
@@ -467,6 +496,38 @@ class CopyFileListGUI(QMainWindow):
         edl_layout.addWidget(self.edl_edit, 1)
         edl_layout.addWidget(edl_browse_button)
         input_method_layout.addLayout(edl_layout)
+
+        # Video burn-in input
+        burn_in_layout = QHBoxLayout()
+        self.burn_in_edit = QLineEdit()
+        self.burn_in_edit.setPlaceholderText("Path to video file with burned-in file names")
+        burn_in_browse_button = QPushButton("Browse...")
+        burn_in_browse_button.clicked.connect(self.browse_burn_in_video)
+        burn_in_boxes_button = QPushButton("Set Burn-in Boxes...")
+        burn_in_boxes_button.setToolTip(
+            "Mark where the burned-in names are in the frame. "
+            "Scanning only those areas is faster and more reliable"
+        )
+        burn_in_boxes_button.clicked.connect(self.set_burn_in_boxes)
+
+        burn_in_layout.addWidget(self.burn_in_edit, 1)
+        burn_in_layout.addWidget(burn_in_browse_button)
+        burn_in_layout.addWidget(burn_in_boxes_button)
+        input_method_layout.addLayout(burn_in_layout)
+
+        burn_in_options_layout = QHBoxLayout()
+        self.burn_in_boxes_label = QLabel()
+        self.review_names_check = QCheckBox("Review Names Before Copying")
+        self.review_names_check.setChecked(True)
+        self.review_names_check.setToolTip(
+            "After the burn-in is read, show the names found so they can be "
+            "checked and edited before any files are copied"
+        )
+        burn_in_options_layout.addWidget(self.burn_in_boxes_label)
+        burn_in_options_layout.addSpacing(20)
+        burn_in_options_layout.addWidget(self.review_names_check)
+        burn_in_options_layout.addStretch()
+        input_method_layout.addLayout(burn_in_options_layout)
         
         # Connect radio button signals
         self.input_method_buttons.buttonClicked.connect(self.input_method_changed)
@@ -474,6 +535,11 @@ class CopyFileListGUI(QMainWindow):
         # Store references to widgets that need to be enabled/disabled
         self.file_list_widgets = [self.file_list_edit, file_list_browse_button, file_list_manual_button]
         self.edl_widgets = [self.edl_edit, edl_browse_button]
+        self.burn_in_widgets = [self.burn_in_edit, burn_in_browse_button, burn_in_boxes_button,
+                                self.burn_in_boxes_label, self.review_names_check]
+        for widget in self.burn_in_widgets:
+            widget.setEnabled(False)
+        self.update_burn_in_boxes_label()
         
         self.input_layout.addWidget(input_method_group)
     
@@ -617,16 +683,13 @@ class CopyFileListGUI(QMainWindow):
     
     def input_method_changed(self, button):
         """Handle input method radio button changes."""
-        if self.input_method_buttons.id(button) == 0:  # File List
-            for widget in self.file_list_widgets:
-                widget.setEnabled(True)
-            for widget in self.edl_widgets:
-                widget.setEnabled(False)
-        else:  # EDL File
-            for widget in self.file_list_widgets:
-                widget.setEnabled(False)
-            for widget in self.edl_widgets:
-                widget.setEnabled(True)
+        method = self.input_method_buttons.id(button)
+        for widget in self.file_list_widgets:
+            widget.setEnabled(method == 0)  # File List
+        for widget in self.edl_widgets:
+            widget.setEnabled(method == 1)  # EDL File
+        for widget in self.burn_in_widgets:
+            widget.setEnabled(method == 2)  # Video Burn-in
     
     def browse_source_directories(self):
         """Open dialog to browse for source directories."""
@@ -709,6 +772,42 @@ class CopyFileListGUI(QMainWindow):
             self.last_selected_directory = os.path.dirname(file_path)
             self.edl_edit.setText(file_path)
     
+    def browse_burn_in_video(self):
+        """Open dialog to browse for the video with burned-in file names."""
+        file_path, _ = QFileDialog.getOpenFileName(
+            self, "Select Video File", self.last_selected_directory,
+            "Video Files (*.mov *.mp4 *.mxf *.m4v *.avi *.mkv);;All Files (*)"
+        )
+        if file_path:
+            self.last_selected_directory = os.path.dirname(file_path)
+            self.burn_in_edit.setText(file_path)
+
+    def set_burn_in_boxes(self):
+        """Open the dialog for marking where the burned-in names are in the frame."""
+        video_path = self.burn_in_edit.text()
+        if not os.path.isfile(video_path):
+            QMessageBox.warning(self, "Input Error", "Please choose the video file first.")
+            return
+
+        try:
+            dialog = import_support('gui.burnin_dialog').BurnInBoxDialog(video_path, self.burn_in_boxes, self)
+        except Exception as e:
+            # The video could not be opened, or the packages for reading video are missing
+            QMessageBox.warning(self, "Set Burn-in Boxes", str(e))
+            return
+
+        if dialog.exec_() == QDialog.Accepted:
+            self.burn_in_boxes = dialog.boxes()
+            self.update_burn_in_boxes_label()
+
+    def update_burn_in_boxes_label(self):
+        """Show how many burn-in boxes are set."""
+        count = len(self.burn_in_boxes)
+        if count:
+            self.burn_in_boxes_label.setText(f"Burn-in boxes: {count} set")
+        else:
+            self.burn_in_boxes_label.setText("Burn-in boxes: found automatically")
+
     def browse_exclude_file(self):
         """Open dialog to browse for exclude file."""
         file_path, _ = QFileDialog.getOpenFileName(
@@ -740,15 +839,48 @@ class CopyFileListGUI(QMainWindow):
             if not self.file_list_edit.text():
                 QMessageBox.warning(self, "Input Error", "Please specify a file list.")
                 return False
-        else:  # EDL File
+        elif self.input_method_buttons.checkedId() == 1:  # EDL File
             if not self.edl_edit.text():
                 QMessageBox.warning(self, "Input Error", "Please specify an EDL file.")
+                return False
+        else:  # Video Burn-in
+            if not self.burn_in_edit.text():
+                QMessageBox.warning(self, "Input Error", "Please specify a video file.")
                 return False
         
         return True
     
-    def build_command(self):
-        """Build the command to run the copy_file_list.py script."""
+    def burn_in_arguments(self):
+        """Build the arguments naming the burn-in video and its boxes."""
+        arguments = ["--burn-in", self.burn_in_edit.text()]
+        if self.burn_in_boxes:
+            format_box = import_support('burnin_ocr.regions').format_box
+            for box in self.burn_in_boxes:
+                arguments.extend(["--burn-in-box", format_box(box)])
+        return arguments
+
+    def build_scan_command(self):
+        """Build the command that reads the burn-in names and stops, so they can be reviewed."""
+        command = ["python3", "copy_file_list.py", "-l", self.log_edit.text()]
+        command.extend(self.burn_in_arguments())
+        command.append("--burn-in-scan-only")
+
+        if self.show_progress_check.isChecked():
+            command.append("-p")
+
+        if self.dry_run_check.isChecked():
+            command.append("-n")
+
+        return command
+
+    def build_command(self, names_file=None):
+        """
+        Build the command to run the copy_file_list.py script.
+
+        Args:
+            names_file: List of reviewed burn-in names to search for, in
+                place of reading the burn-in video again
+        """
         # Base command
         command = ["python3", "copy_file_list.py"]
         
@@ -768,8 +900,12 @@ class CopyFileListGUI(QMainWindow):
         # Input method
         if self.input_method_buttons.checkedId() == 0:  # File List
             command.extend(["-f", self.file_list_edit.text()])
-        else:  # EDL File
+        elif self.input_method_buttons.checkedId() == 1:  # EDL File
             command.extend(["--edl", self.edl_edit.text()])
+        elif names_file:  # Video Burn-in, after review
+            command.extend(["--burn-in-names", names_file])
+        else:  # Video Burn-in
+            command.extend(self.burn_in_arguments())
         
         # Options
         if self.show_progress_check.isChecked():
@@ -804,17 +940,25 @@ class CopyFileListGUI(QMainWindow):
         """Run the copy_file_list.py script with the specified options."""
         if not self.validate_inputs():
             return
-        
-        # Build the command
-        command = self.build_command()
-        
+
+        self.files_list_widget.clear()
+        self.console_widget.console_output.clear()
+
+        # Burn-in names are read first and shown for review before anything is copied
+        if self.input_method_buttons.checkedId() == 2 and self.review_names_check.isChecked():
+            self.run_phase = 'burn_in_scan'
+            self.start_process(self.build_scan_command(), "Reading burn-in names...")
+        else:
+            self.run_phase = 'copy'
+            self.start_process(self.build_command(), "Running...")
+
+    def start_process(self, command, status_text):
+        """Start the copy_file_list.py script with a command and follow its output."""
         # Update UI state
         self.run_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.progress_bar.setValue(0)
-        self.status_label.setText("Running...")
-        self.files_list_widget.clear()
-        self.console_widget.console_output.clear()
+        self.status_label.setText(status_text)
         
         # Log the command
         cmd_str = " ".join(command)
@@ -858,6 +1002,15 @@ class CopyFileListGUI(QMainWindow):
         self.run_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
 
+        # The burn-in names have been read: review them, then copy
+        if exit_code == 0 and self.run_phase == 'burn_in_scan':
+            self.progress_bar.setValue(100)
+            self.status_label.setText("Burn-in names read. Waiting for review...")
+            # Collect the rest of the scan's output before the review opens
+            self.stream_reader.stop()
+            QTimer.singleShot(0, self.review_burn_in_names)
+            return
+
         # Determine status
         if exit_code == 0:
             if self.dry_run_check.isChecked():
@@ -870,6 +1023,33 @@ class CopyFileListGUI(QMainWindow):
 
         # Update status
         self.status_label.setText(status_text)
+
+    def review_burn_in_names(self):
+        """Show the names read from the burn-in, then search for and copy the ones kept."""
+        log_file = self.log_edit.text()
+        video_path = self.burn_in_edit.text()
+        try:
+            rows = import_support('burnin_ocr.scanner').read_report(f"{log_file}.burnin.csv")
+            dialog = import_support('gui.review_dialog').ReviewDialog(rows, os.path.basename(video_path), self)
+        except Exception as e:
+            QMessageBox.warning(self, "Review Burn-in Names",
+                                f"The names read from the burn-in could not be loaded: {e}")
+            self.status_label.setText("Operation failed")
+            return
+
+        if dialog.exec_() != QDialog.Accepted:
+            self.status_label.setText("Review cancelled. No files were copied.")
+            self.console_widget.append_text("Review cancelled. No files were copied.")
+            return
+
+        # Search for the reviewed names with the same matching rules as the burn-in
+        names_file = f"{log_file}.burnin.reviewed.txt"
+        with open(names_file, 'w', encoding='utf-8') as f:
+            f.write(f"# Names read from the burn-in of: {video_path} (reviewed)\n")
+            f.write('\n'.join(dialog.names()) + '\n')
+
+        self.run_phase = 'copy'
+        self.start_process(self.build_command(names_file=names_file), "Running...")
 
     def cancel_script(self):
         """Cancel the running script."""

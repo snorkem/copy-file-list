@@ -1436,6 +1436,7 @@ class FileProcessor:
             
             # Process file patterns to find all matching source files
             self.missing_patterns_list = []
+            lookalike_messages = []
             for i, pattern in enumerate(patterns):
                 # Update progress
                 if progress:
@@ -1456,7 +1457,8 @@ class FileProcessor:
                         pattern_found = True
                         self.lookalike_matches += 1
                         for file_path in found_files:
-                            self.logger.log(f"  LOOK-ALIKE MATCH: burn-in name '{pattern}' matched file: {file_path}")
+                            lookalike_messages.append(
+                                f"  LOOK-ALIKE MATCH: burn-in name '{pattern}' matched file: {file_path}")
 
                 # Add to the total directories searched
                 for dir_path in dirs_searched:
@@ -1475,6 +1477,10 @@ class FileProcessor:
             # Finish progress display
             if progress:
                 print()  # New line after progress bar
+
+            # Logged after the search so the lines do not run into the progress bar
+            for message in lookalike_messages:
+                self.logger.log(message)
 
             # Expand matched frames into their full image sequences
             if self.copy_image_sequences:
