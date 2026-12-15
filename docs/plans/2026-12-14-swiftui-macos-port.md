@@ -43,6 +43,8 @@ What differs from the Python engine:
 
 **One limit that comes with going native.** The app opens the videos macOS can open (if QuickTime Player plays it, the app reads it): MOV and MP4 with H.264, HEVC, ProRes and the like. The Python tool reads video through FFmpeg, which opens more formats. A reference video in a format macOS cannot play would need converting first.
 
+*Found while building (M7):* Avid DNxHD and DNxHR video, and MXF files, are read as well when Apple's Pro Video Formats is installed (a download from Apple's support site, [Pro Video Formats 3.2](https://support.apple.com/en-us/106396); it is on this Mac). Without it those files give the "could not open" message, which now says what to install.
+
 ## Decisions
 
 **Decided on 2026-12-15:**
@@ -411,6 +413,82 @@ tool means to do. Say if any should go back to the Python way.
 - **The log** names typed-in names as `File List: N names typed in`, writes the EDL "no source
   fields" error once and without the doubled `Error: Error:`, and corrects the double space in
   `===  Session:`.
+- **A scan that only writes its names** (Scan Only) ends its log with `Burn-in scan completed.
+  Names written to: ...`. Python prints that line to the terminal and leaves it out of the log.
+
+## Found while building: reading real video (M7)
+
+**No new reading rule was needed.** The plan said I would stop and describe any new rule before
+adding one. The rules ported in M6 read the clips as they are.
+
+**Compared with the Python tool.** The same 19 scans (the Python test video and the experiment
+clips, with boxes given and with boxes found), scored against the names really in each clip,
+after look-alike folding. "Left over" counts wrong spellings that stayed in the list as names of
+their own; each shows up as a name with no file, not as a wrong copy.
+
+| The 19 scans | True names found | Wrong spellings left over |
+|---|---|---|
+| Python tool 3.5 | 213 of 219 | 8 |
+| Swift engine | 218 of 219 | 4 |
+
+The two give the same list on 14 of the 19. On the other 5 the Swift engine finds at least as
+many true names: the same name shown large in one box and small in another (5 of 5 against 4 of
+5), and small text at 640 by 360 (12 pixel text: 4 of 4 against 3 of 4; 10 pixel text: 3 of 4
+against 1 of 4). The clips were then re-encoded the way an edit exports them and scanned again:
+H.264, HEVC and DNxHR each gave 218 of 219. ProRes Proxy gave 213 of 219: at 640 by 360 its
+compression loses the 10 and 12 pixel text, and reads everything larger. This was run by hand
+with scripts kept outside the repo. One committed test repeats it for the Python test video
+whenever that video is present.
+
+**Speed, on this Mac (Apple silicon), 1920 by 1080, one box, 2,400 frames, about 400 reads.**
+
+| | Decoding alone | Whole scan | Python tool, whole scan |
+|---|---|---|---|
+| H.264 | 2,160 frames a second | 114 frames a second | 160 |
+| ProRes Proxy | 6,300 | 172 | 230 |
+| Avid DNxHR LB | 630 | 118 | not measured |
+
+(The DNxHR scan was timed before its layout was settled; its decoding is the same speed in both.)
+
+Decoding is as fast as Python's or faster. Each text read costs more: about 45 ms to find the
+lines in a box and 25 ms to read a line, against about 33 ms a read in the Python tool, and
+Apple's recogniser does not go faster when asked for a smaller area or for two reads at once.
+So a scan of a video with many short shots is slower than the Python tool's, by about a quarter
+in the measurement above (a read every six frames, far more often than a real reference video
+changes shot), and "speed looks at least as good" in *What I checked first* was wrong about the reads. Text recognition also shares the Mac's graphics hardware: with a video call
+running, the same scans took about twice as long.
+
+**What macOS does that the engine has to allow for.**
+
+- *Decoding and reading wait on the system*, and Swift's shared task threads must not: with every
+  one of them waiting for a frame, none arrives. That work runs on a thread of its own.
+- *The first text read takes a long time once.* The first time a program reads text on a Mac,
+  macOS prepares the recogniser, which took 42 seconds here; after that it takes a fraction of a
+  second. A run shows this as its own stage, "Getting text recognition ready", with the note
+  "The first scan on this Mac takes about a minute to start".
+- *About 64 text reads waiting at the same moment never finish.* Reads go one at a time, which
+  costs no speed because the recogniser already works that way.
+- *The first read can fail on a busy Mac* with an error from inside macOS, while the next
+  attempt works in a tenth of a second. A read that fails is tried up to three times.
+- *Avid DNxHD and DNxHR video and MXF files* are kept from a program until it asks macOS for the
+  professional formats, and they need Apple's Pro Video Formats to be installed.
+- *A video's frame count is not stored in the file.* It is worked out from the length and the
+  frame rate, and a scan counts the frames it reads.
+
+**How frames are taken.** Asking a decoder for red, green and blue costs several times the
+decoding for the kinds a reference video usually comes in, so H.264, HEVC and ProRes frames are
+taken as the decoder makes them (1920 by 1080: H.264 2,160 frames a second against 560, HEVC
+2,870 against 580, ProRes 6,300 against 510). Brightness is measured from that layout, only for
+the part of the frame a box covers, and a frame is turned into red, green and blue only when its
+text is read. Other kinds are no faster that way (DNxHR: 630 either way) and are asked for in
+red, green and blue. The same clips gave the same true names in either layout.
+
+**Finding the boxes** takes its sample frames one at a time, not all at once, so a long 4K
+video does not fill the memory.
+
+**The tests draw their own clips**, with the names burned in, and encode them with the encoder
+in software: the one built into the processor wrote slightly different files when several were
+being written at once, which made tests fail now and then.
 
 ## How the milestones are run
 
@@ -561,8 +639,11 @@ M6, `BurnIn/`: `Box` (with `Box.maxCount = 12`, parsing, formatting, validation)
 - [x] M4 Image sequences (2026-12-15): detector and expansion. 68 tests.
 - [x] M5 A whole run (2026-12-15): run log, checks before a run, summary, `CopyRun`, and the app's
   models driven by the real engine. Whole suite: 537 engine tests and 77 model tests.
-- [ ] M6 Burn-in rules
-- [ ] M7 Burn-in on real video
+- [x] M6 Burn-in rules (2026-12-15): boxes, name clean-up, timecode, tracker, field detection,
+  scan and merge, reports, all on pretend frames with a pretend text reader. 173 tests.
+- [x] M7 Burn-in on real video (2026-12-15): frames through AVFoundation, text through Vision,
+  the scan of a real file, and burn-in as the source of names for a run (copy, scan only, dry
+  run, cancel). Compared with the Python tool on 19 scans. Whole suite: 792 engine tests and 78 model tests.
 - [ ] M8 The app
 - [ ] M9 Burn-in screens
 - [ ] M10 Finish

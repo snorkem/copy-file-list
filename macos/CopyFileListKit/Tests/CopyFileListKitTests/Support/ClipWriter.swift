@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import CoreText
 import Foundation
+import VideoToolbox
 
 /// Writes short videos with real burned-in text, so tests of the real text reader need no outside files.
 ///
@@ -24,6 +25,17 @@ enum ClipWriter {
         Layout(top: CGPoint(x: 40, y: 40), bottom: CGPoint(x: 40, y: height - 90), timecode: CGPoint(x: width - 300, y: 40))
     }
 
+    /// The font every text is drawn in.
+    private static var font: CTFont { CTFontCreateWithName("Helvetica" as CFString, 36, nil) }
+
+    /// How wide a text comes out when drawn, in pixels.
+    static func width(of text: String) -> Double {
+        let attributed = NSAttributedString(string: text, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+        ])
+        return CTLineGetTypographicBounds(CTLineCreateWithAttributedString(attributed), nil, nil, nil)
+    }
+
     /// One drawn frame, before it is encoded.
     struct Frame {
         let buffer: CVPixelBuffer
@@ -37,23 +49,43 @@ enum ClipWriter {
         }
     }
 
-    /// Writes an H.264 `.mp4`.
+    /// Writes an H.264 `.mp4`, or with `proRes` a ProRes Proxy `.mov`.
     ///
     /// - Parameters:
     ///   - shots: The top and bottom name of each shot.
     ///   - framesPerShot: The length of each shot.
     ///   - backing: How opaque the box behind the top name is, from 0 to 1.
+    ///   - frameTimes: When each frame is shown, in seconds, for a video whose frames are not evenly
+    ///     spaced. Left out, frame `n` is shown at `n / fps`.
     static func write(to url: URL, shots: [(top: String, bottom: String)], framesPerShot: Int = 12,
-                      backing: Double = 1.0, width: Int = 1280, height: Int = 720, fps: Int = 24) throws {
+                      backing: Double = 1.0, width: Int = 1280, height: Int = 720, fps: Int = 24,
+                      frameTimes: [Double]? = nil, proRes: Bool = false) async throws {
+        /// When a frame is shown. One past the last frame gives the end of the video.
+        func time(of index: Int) -> CMTime {
+            guard let frameTimes else { return CMTime(value: CMTimeValue(index), timescale: CMTimeScale(fps)) }
+            let seconds = index < frameTimes.count ? frameTimes[index] : (frameTimes.last ?? 0) + 1.0 / Double(fps)
+            return CMTime(seconds: seconds, preferredTimescale: 6000)
+        }
+
         try? FileManager.default.removeItem(at: url)
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
+        let writer = try AVAssetWriter(outputURL: url, fileType: proRes ? .mov : .mp4)
+        var settings: [String: Any] = [
+            AVVideoCodecKey: proRes ? AVVideoCodecType.proRes422Proxy : AVVideoCodecType.h264,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
+        ]
+        if !proRes {
             // Generous, so the encoder does not soften the text
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 8_000_000],
-        ])
+            settings[AVVideoCompressionPropertiesKey] = [AVVideoAverageBitRateKey: 8_000_000]
+        }
+        // The encoder built into the processor writes a clip a little differently when several
+        // are being written at once, as tests do: seen as softer text that was misread, and as a
+        // different frame rate for the same frames. The encoder in software writes the same file
+        // every time.
+        settings[AVVideoEncoderSpecificationKey] = [
+            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: false,
+        ]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = false
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -71,20 +103,19 @@ enum ClipWriter {
                 let frame = try frame(top: shot.top, bottom: shot.bottom, index: index, backing: backing,
                                       width: width, height: height, fps: fps)
                 while !input.isReadyForMoreMediaData {
-                    Thread.sleep(forTimeInterval: 0.002)
+                    try await Task.sleep(for: .milliseconds(2))
                 }
-                let time = CMTime(value: CMTimeValue(index), timescale: CMTimeScale(fps))
-                guard adaptor.append(frame.buffer, withPresentationTime: time) else { throw failure(of: writer) }
+                guard adaptor.append(frame.buffer, withPresentationTime: time(of: index)) else { throw failure(of: writer) }
                 index += 1
             }
         }
 
         input.markAsFinished()
         // Gives the last frame its length
-        writer.endSession(atSourceTime: CMTime(value: CMTimeValue(index), timescale: CMTimeScale(fps)))
-        let done = DispatchSemaphore(value: 0)
-        writer.finishWriting { done.signal() }
-        done.wait()
+        writer.endSession(atSourceTime: time(of: index))
+        // Waiting for the end without holding a thread: many tests write clips at the same time, and
+        // the writer needs a free thread of its own to finish.
+        await writer.finishWriting()
         guard writer.status == .completed else { throw failure(of: writer) }
     }
 
@@ -123,7 +154,7 @@ enum ClipWriter {
                                       bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         else { throw Failure(description: "The frame could not be drawn on") }
 
-        let font = CTFontCreateWithName("Helvetica" as CFString, 36, nil)
+        let font = font
         let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
         let black = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
 

@@ -121,6 +121,83 @@ import Testing
         #expect(try PlainSource(frameCount: 0, readable: 48).sampleFrames(0).isEmpty)
     }
 
+    /// A video that notes each frame fetched from it, to show the order things happen in.
+    private final class WatchedSource: FrameSource {
+        let frameRate = 24.0
+        let frameCount: Int
+        let width = 2
+        let height = 1
+        let readable: Int
+        var events: [String] = []
+
+        init(frameCount: Int, readable: Int) {
+            self.frameCount = frameCount
+            self.readable = readable
+        }
+
+        func forEachFrame(_ body: (Int, FrameImage) throws -> Bool) throws {
+            for index in 0..<readable {
+                events.append("fetched \(index)")
+                if try !body(index, FrameImage(width: 2, height: 1, luma: [0, 0])) { return }
+            }
+        }
+
+        func frame(at index: Int) throws -> FrameImage? {
+            events.append("fetched \(index)")
+            return (0..<readable).contains(index) ? FrameImage(width: 2, height: 1, luma: [0, 0]) : nil
+        }
+    }
+
+    @Test func samplesAreHandedOverOneAtATime() throws {
+        // A frame of a large video takes tens of megabytes, so one is done with before the next is fetched
+        let video = WatchedSource(frameCount: 48, readable: 48)
+
+        try video.forEachSample(4) { index, _ in
+            video.events.append("used \(index)")
+            return true
+        }
+
+        #expect(video.events == ["fetched 6", "used 6", "fetched 18", "used 18", "fetched 30", "used 30", "fetched 42", "used 42"])
+    }
+
+    @Test func samplingStopsWhenToldToAndFetchesNoMoreFrames() throws {
+        let video = WatchedSource(frameCount: 48, readable: 48)
+
+        try video.forEachSample(4) { index, _ in
+            video.events.append("used \(index)")
+            return index < 18
+        }
+
+        #expect(video.events == ["fetched 6", "used 6", "fetched 18", "used 18"])
+    }
+
+    @Test func samplingAVideoOfUnknownLengthStopsAtTheNumberAskedFor() throws {
+        let video = WatchedSource(frameCount: 0, readable: 30)
+        var used: [Int] = []
+
+        try video.forEachSample(3) { index, _ in
+            used.append(index)
+            return true
+        }
+
+        #expect(used == [0, 1, 2])
+        // The frame after the last sample has to be fetched to see that it is one too many, but no more
+        #expect(video.events == ["fetched 0", "fetched 1", "fetched 2", "fetched 3"])
+    }
+
+    @Test func anErrorWhileUsingASampleEndsTheSampling() {
+        struct Stop: Error {}
+        let video = WatchedSource(frameCount: 48, readable: 48)
+
+        #expect(throws: Stop.self) {
+            try video.forEachSample(4) { index, _ in
+                if index == 18 { throw Stop() }
+                return true
+            }
+        }
+        #expect(video.events == ["fetched 6", "fetched 18"])
+    }
+
     @Test(.enabled(if: PythonReference.isAvailable))
     func samplesTheSameFramesAsThePythonTool() async throws {
         var cases: [[Int]] = []

@@ -1,8 +1,11 @@
 import Foundation
 
 /// The stage a run has reached.
-public enum RunPhase: Sendable, Equatable {
+public enum RunPhase: Sendable, Hashable {
     case readingInput
+    /// Getting macOS's text recognition ready before a burn-in video is read. It is over at once,
+    /// except the first time on a Mac, when macOS builds the recogniser and it takes most of a minute.
+    case preparingTextRecognition
     case findingBurnInBoxes
     case scanningVideo
     case searching

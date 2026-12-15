@@ -237,6 +237,18 @@ import Testing
         #expect(monitor.fraction == 0.25)
     }
 
+    @Test func gettingTextRecognitionReadySaysTheFirstTimeIsSlow() {
+        // The first burn-in scan on a Mac waits most of a minute here, and should not look stuck
+        let monitor = RunMonitor(starter: scripted([]))
+        monitor.apply([.phase(.preparingTextRecognition)])
+        #expect(monitor.statusText == "Getting text recognition ready…")
+        #expect(monitor.detailText == "The first scan on this Mac takes about a minute to start")
+        #expect(monitor.fraction == nil)
+
+        monitor.apply([.phase(.scanningVideo)])
+        #expect(monitor.detailText == "")
+    }
+
     @Test func readingABurnInShowsTheFrame() {
         let monitor = RunMonitor(starter: scripted([]))
         monitor.apply([.phase(.findingBurnInBoxes), .scanProgress(frame: 5, of: 20)])

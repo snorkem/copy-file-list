@@ -127,10 +127,15 @@ public final class BoxTracker {
         let sinceRead = frameIndex - lastReadFrame
         if reference == nil {
             try read(frameIndex, crop, findLines: true)
-        } else if confirmLeft > 0 || sinceRead >= Self.safetyInterval || nameGone(crop.luma) {
+        } else if confirmLeft > 0 || sinceRead >= Self.safetyInterval {
             try read(frameIndex, crop, findLines: false)
-        } else if sinceRead >= backoff, textAppeared(crop.luma) {
-            try read(frameIndex, crop, findLines: true, spacedOut: true)
+        } else {
+            let brightness = crop.luma
+            if nameGone(brightness) {
+                try read(frameIndex, crop, findLines: false)
+            } else if sinceRead >= backoff, textAppeared(brightness) {
+                try read(frameIndex, crop, findLines: true, spacedOut: true)
+            }
         }
         lastFrame = frameIndex
     }
@@ -174,16 +179,17 @@ public final class BoxTracker {
         }
 
         let names: [NameRead]
+        let brightness = crop.luma
         if let same {
             // Same text: keep following only the pixels that are still text-bright
-            glyphs = glyphs?.filter { bright.isAbove(crop.luma[$0]) }
+            glyphs = glyphs?.filter { bright.isAbove(brightness[$0]) }
             names = same
         } else {
             let found = try readLines(crop, try reader.findLines(in: crop))
             setRegions(crop, nameRects: found.nameRects, otherRects: found.otherRects, keepGlyphs: key(found.names) == lastKey)
             names = found.names
         }
-        reference = crop.luma
+        reference = brightness
         size = (crop.width, crop.height)
         readCount += 1
 

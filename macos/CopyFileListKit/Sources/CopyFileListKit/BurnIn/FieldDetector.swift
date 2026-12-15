@@ -64,10 +64,12 @@ public enum FieldDetector {
                                     isCancelled: () -> Bool = { false }) throws -> [DetectedField] {
         var clusters: [Cluster] = []
         var samples = 0
-        for (sample, frame) in try video.sampleFrames(sampleCount).enumerated() {
+        // One frame at a time: each is read for text before the next is fetched from the video
+        try video.forEachSample(sampleCount) { _, image in
             if isCancelled() { throw CancellationError() }
+            let sample = samples
             samples += 1
-            let pieces = try reader.findText(in: frame.image)
+            let pieces = try reader.findText(in: image)
             let rects = pieces.map(\.rect)
             for indexes in PixelRect.groupPieces(rects) {
                 guard let first = indexes.first else { continue }
@@ -81,6 +83,7 @@ public enum FieldDetector {
                 }
             }
             progress?(sample + 1, sampleCount)
+            return true
         }
 
         // Burn-ins stay put; text in the picture comes and goes

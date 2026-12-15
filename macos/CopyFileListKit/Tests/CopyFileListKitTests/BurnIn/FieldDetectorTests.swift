@@ -262,6 +262,54 @@ import Testing
         #expect(samplesDone == 3)
     }
 
+    /// A video that counts the frames fetched from it one by one.
+    private final class CountingSource: FrameSource {
+        let frames: [FrameImage]
+        let frameRate = 24.0
+        var fetched = 0
+
+        init(_ frames: [FrameImage]) { self.frames = frames }
+
+        var frameCount: Int { frames.count }
+        var width: Int { frames.first?.width ?? 0 }
+        var height: Int { frames.first?.height ?? 0 }
+
+        func forEachFrame(_ body: (Int, FrameImage) throws -> Bool) throws {
+            for (index, frame) in frames.enumerated() where try !body(index, frame) { return }
+        }
+
+        func frame(at index: Int) throws -> FrameImage? {
+            fetched += 1
+            return frames.indices.contains(index) ? frames[index] : nil
+        }
+    }
+
+    @Test func sampledFramesAreFetchedOneAtATimeAsTheyAreRead() throws {
+        let reference = CountingSource(video { [(Self.namePosition, Self.names[$0 / 12])] }.frames)
+        var fetchedAtEachStep: [Int] = []
+
+        _ = try FieldDetector.detectFields(in: reference, reader: FakeTextReader(Self.names)) { _, _ in
+            fetchedAtEachStep.append(reference.fetched)
+        }
+
+        // When the first frame has been read only one has been fetched, and so on
+        #expect(fetchedAtEachStep == Array(1...20))
+    }
+
+    @Test func cancellingStopsFetchingFrames() {
+        let reference = CountingSource(video { [(Self.namePosition, Self.names[$0 / 12])] }.frames)
+        var checks = 0
+
+        #expect(throws: CancellationError.self) {
+            _ = try FieldDetector.detectBoxes(in: reference, reader: FakeTextReader(Self.names), isCancelled: {
+                checks += 1
+                return checks > 3
+            })
+        }
+        // Three frames were read, and the fourth had been fetched when the stop was noticed
+        #expect(reference.fetched == 4)
+    }
+
     private struct BrokenReader: TextReader {
         struct Failure: Error {}
 

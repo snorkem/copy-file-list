@@ -196,7 +196,9 @@ public final class RunMonitor {
         case .phase(let phase):
             self.phase = phase
             fraction = nil
-            detailText = ""
+            // macOS builds its text recogniser the first time a program reads text, and the wait
+            // would look like a stall. Every later time this stage is over before it can be read.
+            detailText = phase == .preparingTextRecognition ? "The first scan on this Mac takes about a minute to start" : ""
             currentFile = nil
             showStatus(phaseTitle(phase) + "…")
         case .scanProgress(let frame, let total):
@@ -266,6 +268,8 @@ public final class RunMonitor {
         switch phase {
         case .readingInput:
             return "Reading what to look for"
+        case .preparingTextRecognition:
+            return "Getting text recognition ready"
         case .findingBurnInBoxes:
             return "Finding the burn-in boxes"
         case .scanningVideo:

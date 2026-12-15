@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// One run of the tool: read the names, find their files, and copy them to every destination.
 ///
@@ -11,19 +12,24 @@ import Foundation
 /// - A regular expression the app cannot read stops the run before anything is searched. The
 ///   Python tool warns and treats the name as one with no match.
 /// - A cancelled run still ends with its summary, marked as cancelled.
+/// - A burn-in scan that only writes its names says so in the log as well as on screen.
 /// - An error is logged once, not three times.
 public struct CopyRun: Sendable {
     public let options: RunOptions
     private let tool: String
     private let clock: RunClock
+    private let textReader: any TextReader
 
     /// - Parameters:
     ///   - tool: What the log's first line calls the program doing the run.
     ///   - clock: Where the dates in the log and the elapsed time come from.
-    public init(options: RunOptions, tool: String = "Copy File List for macOS", clock: RunClock = RunClock()) {
+    ///   - textReader: What finds and reads the text of a burn-in video.
+    public init(options: RunOptions, tool: String = "Copy File List for macOS", clock: RunClock = RunClock(),
+                textReader: any TextReader = VisionTextReader()) {
         self.options = options
         self.tool = tool
         self.clock = clock
+        self.textReader = textReader
     }
 
     /// Starts the run in the background.
@@ -60,7 +66,7 @@ public struct CopyRun: Sendable {
         log.debug("Starting file processing operation")
 
         do {
-            var work = Work(options: options, clock: clock, log: log, emit: emit)
+            var work = Work(options: options, clock: clock, log: log, textReader: textReader, emit: emit)
             let summary = try await work.perform()
             emit(.finished(summary))
         } catch {
@@ -75,16 +81,12 @@ public struct CopyRun: Sendable {
     }
 }
 
-/// Reading the names of a burn-in video is the next part to be built.
-private struct BurnInVideoNotBuilt: LocalizedError {
-    var errorDescription: String? { "Reading names from a burn-in video is not available yet" }
-}
-
 /// The state of a run while it is carried out.
 private struct Work {
     let options: RunOptions
     let clock: RunClock
     let log: RunLog
+    let textReader: any TextReader
     let emit: @Sendable (RunEvent) -> Void
 
     var summary = RunSummary()
@@ -101,8 +103,21 @@ private struct Work {
 
         try RunValidation.check(options)
         emit(.phase(.readingInput))
-        let names = try readNames()
+        var names: [String] = []
+        do {
+            names = try await readNames()
+        } catch is CancellationError {
+            // Only the scan of a burn-in video takes long enough to be stopped
+            stopped = true
+        }
         summary.namesProcessed = names.count
+        if case .burnInVideo(_, _, scanOnly: true) = options.input, !stopped {
+            // As in the Python tool, a scan that only writes its names ends here, with no totals
+            summary.scanOnly = true
+            summary.elapsed = clock.now().timeIntervalSince(started)
+            log.log("Burn-in scan completed. Names written to: \(log.files.burnInNames.path)")
+            return summary
+        }
         let filters = try readFilters()
         let mode = MatchMode(input: options.input, useRegex: options.useRegex)
         if mode == .regex {
@@ -110,7 +125,9 @@ private struct Work {
                 if let reason = NamePattern.regexError(in: name) { throw RunError.invalidPattern(name, reason: reason) }
             }
         }
-        logWhatTheRunIs()
+        if !stopped {
+            logWhatTheRunIs()
+        }
 
         if !shouldStop() {
             emit(.phase(.searching))
@@ -152,7 +169,7 @@ private struct Work {
 
     // MARK: What to look for
 
-    private func readNames() throws -> [String] {
+    private mutating func readNames() async throws -> [String] {
         switch options.input {
         case .fileList(let file), .burnInNames(let file):
             do {
@@ -167,9 +184,58 @@ private struct Work {
             return NameList.parse(typed.joined(separator: "\n"))
         case .edl(let file):
             return try EDLParser.parse(fileAt: file, log: log).names
-        case .burnInVideo:
-            throw BurnInVideoNotBuilt()
+        case .burnInVideo(let video, let boxes, _):
+            return try await readBurnIn(video, boxes: boxes)
         }
+    }
+
+    /// Reads the file names burned into a video, and writes them and a report of every name read
+    /// beside the log. Both are written in a dry run too: they are the result of the scan, not of
+    /// the copying.
+    private mutating func readBurnIn(_ video: URL, boxes: [Box]) async throws -> [String] {
+        log.log("Reading burn-in names from: \(video.path)")
+        if boxes.isEmpty {
+            log.log("No burn-in boxes given. Looking for them in the video...")
+        } else {
+            log.log("Burn-in boxes given: \(boxes.count)")
+        }
+
+        // The scan reports from a thread of its own, one step at a time
+        let emit = emit
+        let stage = OSAllocatedUnfairLock<RunPhase?>(initialState: nil)
+        @Sendable func enter(_ phase: RunPhase) {
+            let isNew = stage.withLock { current in
+                defer { current = phase }
+                return current != phase
+            }
+            if isNew { emit(.phase(phase)) }
+        }
+        let result = try await VideoScan.run(video, boxes: boxes, reader: textReader) { step in
+            switch step {
+            case .preparingTextRecognition:
+                enter(.preparingTextRecognition)
+            case .findingBoxes(let done, let total):
+                enter(.findingBurnInBoxes)
+                emit(.scanProgress(frame: done, of: total))
+            case .scanning(let frame, let total):
+                enter(.scanningVideo)
+                emit(.scanProgress(frame: frame, of: total))
+            }
+        }
+
+        for line in BurnInLogText.lines(for: result) {
+            log.log(line.text, console: line.console)
+        }
+
+        let files = log.files
+        try FileManager.default.createDirectory(at: files.log.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try ScanReport.writeNames(result, to: files.burnInNames)
+        try ScanReport.writeReport(result, to: files.burnInReport)
+        log.log("Burn-in names written to: \(files.burnInNames.path)")
+        log.log("Burn-in report written to: \(files.burnInReport.path)")
+        summary.burnInNamesFile = files.burnInNames
+        summary.burnInReportFile = files.burnInReport
+        return result.names
     }
 
     /// The exclude patterns, from the exclude file and those given directly, with the size limit.

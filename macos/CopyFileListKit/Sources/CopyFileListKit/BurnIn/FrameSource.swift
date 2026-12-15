@@ -17,10 +17,15 @@ public protocol FrameSource {
     /// An error thrown by `body` ends the reading and is thrown on to the caller.
     func forEachFrame(_ body: (Int, FrameImage) throws -> Bool) throws
 
-    /// Up to `count` frames spread evenly through the video, in order.
+    /// Calls `body` with up to `count` frames spread evenly through the video, in order. `body`
+    /// returns false to stop early.
+    ///
+    /// Each frame is fetched only when the one before it has been dealt with: a frame of a large
+    /// video takes tens of megabytes, and reading one for text takes long enough to want to stop
+    /// in between. An error thrown by `body` ends the sampling and is thrown on to the caller.
     ///
     /// There is a ready-made version that follows the Python tool, built on the other calls.
-    func sampleFrames(_ count: Int) throws -> [(index: Int, image: FrameImage)]
+    func forEachSample(_ count: Int, _ body: (Int, FrameImage) throws -> Bool) throws
 
     /// The frame at an index, or `nil` if it cannot be read.
     func frame(at index: Int) throws -> FrameImage?
@@ -31,21 +36,29 @@ extension FrameSource {
     /// stretches of the video. A frame that cannot be read is left out.
     ///
     /// A video that does not say how long it is gives its first `count` frames instead.
-    public func sampleFrames(_ count: Int) throws -> [(index: Int, image: FrameImage)] {
-        var samples: [(index: Int, image: FrameImage)] = []
+    public func forEachSample(_ count: Int, _ body: (Int, FrameImage) throws -> Bool) throws {
         guard frameCount > 0 else {
             try forEachFrame { index, image in
                 guard index < count else { return false }
-                samples.append((index, image))
-                return true
+                return try body(index, image)
             }
-            return samples
+            return
         }
 
         let count = min(count, frameCount)
         for sample in 0..<max(0, count) {
             let index = Int((Double(sample) + 0.5) * Double(frameCount) / Double(count))
-            if let image = try frame(at: index) { samples.append((index, image)) }
+            if let image = try frame(at: index), try !body(index, image) { return }
+        }
+    }
+
+    /// The frames `forEachSample` gives, all at once. This keeps every one of them in memory
+    /// together, so it is for small videos and tests.
+    public func sampleFrames(_ count: Int) throws -> [(index: Int, image: FrameImage)] {
+        var samples: [(index: Int, image: FrameImage)] = []
+        try forEachSample(count) { index, image in
+            samples.append((index, image))
+            return true
         }
         return samples
     }

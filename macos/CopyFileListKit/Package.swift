@@ -28,6 +28,8 @@ let package = Package(
         .testTarget(
             name: "CopyFileListKitTests",
             dependencies: ["CopyFileListKit"],
+            // Small videos in formats macOS can read but not write
+            resources: [.copy("Fixtures")],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],

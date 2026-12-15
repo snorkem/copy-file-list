@@ -25,15 +25,6 @@ final class FakeFrameSource: FrameSource {
         }
     }
 
-    /// Picks frames as the Python helper does, which is also how the real Python reader picks them.
-    func sampleFrames(_ count: Int) throws -> [(index: Int, image: FrameImage)] {
-        let count = min(count, frameCount)
-        return (0..<max(0, count)).map { sample in
-            let index = Int((Double(sample) + 0.5) * Double(frameCount) / Double(count))
-            return (index, frames[index])
-        }
-    }
-
     func frame(at index: Int) throws -> FrameImage? {
         frames.indices.contains(index) ? frames[index] : nil
     }

@@ -86,8 +86,15 @@ let harnessClock: RunClock = {
 }()
 
 /// Runs a job to its end, the way the app does: started, and followed by its events.
-func finish(_ options: RunOptions) async -> RunResult {
-    let handle = CopyRun(options: options, tool: "the tests", clock: harnessClock).start()
+///
+/// - Parameter textReader: What reads the text of a burn-in video. Left out, it is the real reader.
+func finish(_ options: RunOptions, textReader: (any TextReader)? = nil) async -> RunResult {
+    let run = if let textReader {
+        CopyRun(options: options, tool: "the tests", clock: harnessClock, textReader: textReader)
+    } else {
+        CopyRun(options: options, tool: "the tests", clock: harnessClock)
+    }
+    let handle = run.start()
     var result = RunResult()
     do {
         for try await event in handle.events {

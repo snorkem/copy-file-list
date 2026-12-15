@@ -70,8 +70,10 @@ enum RunValidation {
             try checkFile(file, .fileList)
         case .edl(let file):
             try checkFile(file, .edl)
-        case .burnInVideo(let video, _, _):
+        case .burnInVideo(let video, let boxes, _):
             try checkFile(video, .burnInVideo)
+            // Checked now, before a long scan
+            try Box.validate(boxes)
         case .names:
             break
         }
