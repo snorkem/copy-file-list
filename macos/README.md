@@ -2,7 +2,7 @@
 
 A Mac app that does the job of the Python tool in this repository: it finds the files named in a list, an EDL or the burn-in of a reference video, and copies them from one set of folders to another. It is written in Swift and needs no Python and no other installs.
 
-**Version:** 1.0
+**Version:** 1.0.0
 
 **Requires:** macOS 14 Sonoma or later, on Apple silicon or Intel. So far it has been tried on macOS 27 on Apple silicon only.
 

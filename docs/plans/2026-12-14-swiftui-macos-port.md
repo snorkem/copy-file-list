@@ -81,7 +81,7 @@ The options as they were put:
 
 ## What I decided myself (say so if you disagree)
 
-- **Name:** "Copy File List", bundle identifier `com.snorkem.CopyFileList`, version 1.0. The README says it follows CLI 3.5 behaviour.
+- **Name:** "Copy File List", bundle identifier `com.snorkem.CopyFileList`, version 1.0.0. The README says it follows CLI 3.5 behaviour.
 - **No third-party code** in the app. XcodeGen is used only to create the Xcode project file from a short description; the generated project is committed, so Xcode opens it without XcodeGen.
 - **Same files, same names.** The app writes the same log, `.missing.txt`, `.existing.txt`, `.debug.txt`, `.burnin.txt`, `.burnin.csv` and `.burnin.reviewed.txt` files as the Python tool, with the same line formats and the same summary, so lists and habits carry over between the two.
 - **Same starting options as the Python window:** First match only on, Copy image sequences on, Review names before copying on. The app also has a Debug log switch, which the Python window lacks.
