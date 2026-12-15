@@ -78,13 +78,20 @@ enum PythonReference {
         process.standardInput = inputPipe
         try process.run()
 
-        // Both pipes are drained while the process runs, so a long report cannot fill one and stall it
-        let errorReader = Task.detached { errors.fileHandleForReading.readDataToEndOfFile() }
+        // Both pipes are drained while the process runs, so a long report cannot fill one and stall it.
+        // The second reader gets a thread of its own. A Swift task would need a thread of the pool
+        // the tests run on, and with a dozen tests waiting here at once there is none left to give.
+        nonisolated(unsafe) var errorData = Data()
+        let errorsRead = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            errorData = errors.fileHandleForReading.readDataToEndOfFile()
+            errorsRead.signal()
+        }
         if let input { inputPipe.fileHandleForWriting.write(Data(input.utf8)) }
         try inputPipe.fileHandleForWriting.close()
         let outputData = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        let errorData = errorReader.syncValue()
+        errorsRead.wait()
         return (process.terminationStatus, String(decoding: outputData, as: UTF8.self), String(decoding: errorData, as: UTF8.self))
     }
 
@@ -94,19 +101,5 @@ enum PythonReference {
         // as long as slashes are left alone ("\/" is not a Python escape)
         let data = try! JSONSerialization.data(withJSONObject: [text], options: [.withoutEscapingSlashes])
         return String(String(decoding: data, as: UTF8.self).dropFirst().dropLast())
-    }
-}
-
-private extension Task where Failure == Never, Success: Sendable {
-    /// Waits for the task from code that is not asynchronous.
-    func syncValue() -> Success {
-        let semaphore = DispatchSemaphore(value: 0)
-        nonisolated(unsafe) var result: Success?
-        Task<Void, Never>.detached {
-            result = await self.value
-            semaphore.signal()
-        }
-        semaphore.wait()
-        return result!
     }
 }
