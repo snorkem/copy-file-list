@@ -53,7 +53,7 @@ This utility searches for files across multiple source directories and copies th
 
 ✅ **Two Interfaces:**
 - **CLI:** Fast, scriptable, automation-friendly
-- **GUI:** User-friendly, real-time progress, drag-and-drop
+- **GUI:** Point-and-click setup, live progress and console output, a review step for burn-in names
 
 ---
 
@@ -62,14 +62,19 @@ This utility searches for files across multiple source directories and copies th
 ### Installation & Requirements
 
 ```bash
-# Required Python version
+# Required Python version (see System Requirements: burn-in needs a newer one)
 python3 --version  # 3.7+
 
-# Install dependencies
-pip install xxhash chardet
+# Recommended: install into a virtual environment, so the script always runs
+# with the Python that has its packages
+python3 -m venv venv
+source venv/bin/activate
 
-# Optional: only needed to read burn-in names from video (--burn-in)
-pip install -r requirements-ocr.txt
+# Install all dependencies (CLI, GUI and burn-in)
+pip install -r requirements.txt
+
+# Or only what the CLI needs, without the GUI or reading burn-in names from video (--burn-in)
+pip install xxhash chardet
 ```
 
 The burn-in options also need the `src` folder that sits next to `copy_file_list.py`. The other options work with the script on its own.
@@ -131,6 +136,10 @@ With `--burn-in`, two more files are written next to the log (see [Video Burn-in
 - **Burn-in names** (`operations.log.burnin.txt`): the names read, one per line
 - **Burn-in report** (`operations.log.burnin.csv`): every name read, with where and when it was seen
 
+In the GUI, the list as it stood after **Review Names Before Copying** is also saved, as `operations.log.burnin.reviewed.txt`.
+
+Burn-in names with no matching file go into the missing files log like any other pattern.
+
 ---
 
 ## GUI Version
@@ -138,74 +147,68 @@ With `--burn-in`, two more files are written next to the log (see [Video Burn-in
 ### Installation & Requirements
 
 ```bash
-# Install GUI dependencies
-pip install PyQt5 xxhash chardet
+# Install all dependencies (GUI and burn-in)
+pip install -r requirements.txt
 
-# Optional: only needed for the Video Burn-in input method
-pip install -r requirements-ocr.txt
+# Or only what the GUI needs, without the Video Burn-in input method
+pip install PyQt5 xxhash chardet
 
 # Launch the GUI
 python copy_file_list_gui.py
 ```
 
+Launch the GUI from the folder that holds `copy_file_list.py`, with the virtual environment activated. The GUI does its work by running `python3 copy_file_list.py` in the current folder, so that `python3` needs the requirements too.
+
 ### GUI Interface Overview
 
-The GUI is organized into tabs for easy navigation:
+Everything is in one window: the settings at the top, then the **Run** and **Cancel** buttons and a progress bar, and the output at the bottom. Drag the divider above the output to give either part more room.
 
-#### 1. **Source/Destination Tab**
+#### Directories
 
-**Source Directories:**
-- Click "Add Source Directory" to add search locations
-- Can add multiple source directories
-- Files will be searched across all sources
-- Remove directories with the "Remove" button
+- **Source Directories:** click **Add...** for each folder to search. Every folder listed is searched. Select one and click **Remove** to take it off the list.
+- **Destination Directories:** click **Add...** for each folder the files should be copied to. With more than one, every file is copied to each.
+- **Log File:** where the log is written; click **Browse...** to choose a new file or an existing log to add to. The missing files log and any burn-in files are written next to it.
 
-**Destination Directory:**
-- Click "Select Destination Directory"
-- Files will be copied to this location
-- Subdirectories will be created if needed
+The source and destination folders are remembered for the next session. Folders that no longer exist are dropped.
 
-**Input Method:**
-- **File List:** Select a text file with filenames/patterns
-- **EDL File:** Select an EDL file for automatic parsing
-- **Video Burn-in:** Select a video with burned-in file names (see [Video Burn-in](#8-video-burn-in-ocr))
-  - **Set Burn-in Boxes...** opens the video so you can draw a box around each burned-in name (up to 4), or find them with **Auto-Detect**. The table under the picture shows what is read in each box on the frame shown.
-  - ☑️ **Review Names Before Copying:** After the burn-in is read, show the names found so they can be checked and edited before any files are copied (default: on)
+#### Input Method
 
-#### 2. **Options Tab**
+Choose where the names to search for come from:
 
-**Search Options:**
-- ☑️ **Use Regular Expressions:** Enable regex mode (default: glob)
-- ☑️ **First Match Only:** Stop after finding first match per pattern
-- ☑️ **Verify Files:** Check copied files with hash comparison
-- ☑️ **Copy Image Sequences:** If a matched file is one frame of an image sequence in its folder, copy the full sequence into a subfolder (default: on)
+- **File List:** a text file with one name or pattern per line (**Browse...**), or type the list with **Enter List...**. A typed list is saved to a temporary file in your home folder, which is deleted when the GUI closes.
+- **EDL File:** an EDL to take the source file names from (**Browse...**).
+- **Video Burn-in:** a video with the file names burned into the picture (**Browse...**). See [Video Burn-in](#8-video-burn-in-ocr) and [Example 10](#example-10-burn-in-in-the-gui).
+  - **Set Burn-in Boxes...** opens the video so you can draw a box around each burned-in name (up to 4), or find them with **Auto-Detect**. The table under the picture shows what is read in each box on the frame shown. The line below the video path shows how many boxes are set, or says they will be found automatically.
+  - **Review Names Before Copying:** after the burn-in is read, show the names found so they can be checked and edited before any files are copied (default: on).
 
-**Size Limits:**
-- **Max File Size (MB):** Skip files larger than this (0 = no limit)
+#### Options
 
-**Advanced:**
-- **Exclude File:** Text file with patterns to skip
-- ☑️ **Dry Run:** Preview without copying
-- ☑️ **Debug Mode:** Detailed logging
-- ☑️ **Show Progress:** Enable progress bar
+| Option | What it does | Default |
+|--------|--------------|---------|
+| **Show Progress** | Updates the progress bar as files are copied | On |
+| **First Match Only** | Uses only the first file found for each name or pattern | On (off in the CLI) |
+| **Dry Run** | Searches without copying, and reports how many files would be copied | Off |
+| **Verify Copies** | Checks each copy against its source (size + hash) | Off |
+| **Use Regex** | Treats the list as regular expressions instead of glob patterns | Off |
+| **Copy Image Sequences** | If a matched file is one frame of an image sequence in its folder, copies the full sequence into a subfolder | On |
+| **Max Size (MB)** | Skips files larger than this | No Limit |
+| **Exclude** | A file of patterns to skip (**Browse...**), or type them with **Enter List...** | None |
 
-#### 3. **Run Tab**
+The CLI's `--debug` option has no checkbox in the GUI.
 
-**Start Operation:**
-- Click "Start" to begin
-- Real-time console output
-- Progress bar with current/total files
-- Currently processing file shown
+#### Running
 
-**Control Buttons:**
-- **Start:** Begin file copy operation
-- **Stop:** Terminate current operation
-- **Clear Console:** Clear output display
+- **Run** checks that there is at least one source folder, one destination folder, a log file and an input, then starts. The console and the **Files Processed** list are cleared at the start of each run.
+- **Cancel** stops the run, after asking you to confirm. Closing the window during a run also asks first.
+- The status next to the progress bar shows what is happening (**Running...**, **Reading burn-in names...**) and how the run ended: **Operation completed successfully**, **Dry run completed successfully** or **Operation failed with exit code N**.
+- With **Video Burn-in** and **Review Names Before Copying**, a run has two stages. The names are read first and the **Review Burn-in Names** window opens; copying starts when you click **Continue**. Cancelling the review ends the run with nothing copied.
 
-**Output Display:**
-- Color-coded messages (green = success, red = error, orange = warning)
-- Scrollable console output
-- Auto-saves to log file
+#### Output
+
+- **Console Output:** everything the copy tool prints, starting with the exact command it was run with (which also works on the command line). Lines about errors and failures are red, warnings orange, and copies and completions green. **Clear Console** empties it.
+- **Files Processed:** meant to list each file as it is copied. At present it stays empty, because the copy tool writes those lines only to the log file.
+
+The log file is written just as it is when the tool is run from the command line, and lists every file copied. A dry run doesn't write a log file; it only prints to the console.
 
 ---
 
@@ -585,19 +588,84 @@ python copy_file_list.py \
     # Remove -n flag to actually copy
 ```
 
-### Example 8: Using GUI for Interactive Copy
+### Example 8: Copy the Files in an EDL from the GUI
 
-**Scenario:** Non-technical user needs to copy files from EDL.
+**Scenario:** Someone who would rather not use the command line needs to copy the media referenced in an EDL.
 
 **Steps:**
-1. Launch GUI: `python copy_file_list_gui.py`
-2. Click "Add Source Directory" → Select `/Volumes/MediaDrive`
-3. Click "Select Destination Directory" → Select `/Project/Media`
-4. Select "EDL File" radio button
-5. Click "Browse" → Select `project.edl`
-6. Go to "Options" tab → Check "Show Progress"
-7. Go to "Run" tab → Click "Start"
-8. Monitor real-time progress and console output
+1. From the folder that holds the utility, activate the virtual environment and launch the GUI:
+   ```bash
+   source venv/bin/activate
+   python copy_file_list_gui.py
+   ```
+2. Under **Source Directories**, click **Add...** and choose `/Volumes/MediaDrive`.
+3. Under **Destination Directories**, click **Add...** and choose `/Project/Media`.
+4. Next to **Log File**, click **Browse...** and choose where the log goes, such as `/Project/Logs/edl_copy.log`.
+5. Under **Input Method**, choose **EDL File**, then click **Browse...** and pick `project.edl`.
+6. Under **Options**, tick **Dry Run** for a first pass.
+7. Click **Run**. The console shows the command being run, then a summary when the run finishes.
+8. When the status reads **Dry run completed successfully**, check the summary for **Files found**, **Patterns with no matches** and **Total data that would be copied**.
+9. Untick **Dry Run** and click **Run** again to copy. Names with no matching file are listed in `/Project/Logs/edl_copy.log.missing.txt`.
+
+### Example 9: Copy the Clips Named in a Reference Video's Burn-in
+
+**Scenario:** You have a reference export (`reference.mov`) with the camera clip name burned in at the top of the frame and the sound file name at the bottom, and need to pull those files from the camera and sound drives.
+
+**Step 1 - Read the names, without copying anything:**
+```bash
+python copy_file_list.py --burn-in reference.mov --burn-in-scan-only -l logs/reference.log
+```
+
+The boxes found and the number of names read are printed. This is the output for a 10-second test clip with ten names:
+```
+Reading burn-in names from: reference.mov
+No burn-in boxes given. Looking for them in the video...
+  Box 1: 0.0000,0.0104,0.5844,0.1528 (auto-detected, e.g. A001_C002_2209AB.mov)
+  Box 2: 0.0090,0.8451,0.4300,0.1264 (auto-detected, e.g. 230915_T01.WAV)
+Burn-in scan: 240 frames checked, 90 OCR reads, 5s
+Burn-in names found: 10
+Burn-in names written to: logs/reference.log.burnin.txt
+Burn-in report written to: logs/reference.log.burnin.csv
+Burn-in scan completed. Names written to: logs/reference.log.burnin.txt
+```
+
+If the boxes are right, they can be reused for other videos with the same layout, which skips the detection step:
+```bash
+python copy_file_list.py --burn-in reel2.mov --burn-in-scan-only -l logs/reel2.log \
+    --burn-in-box 0.0000,0.0104,0.5844,0.1528 --burn-in-box 0.0090,0.8451,0.4300,0.1264
+```
+
+**Step 2 - Check the names:**
+- Open `logs/reference.log.burnin.txt`. Correct any misread name, delete names you don't want, and add any that were missed, one per line.
+- `logs/reference.log.burnin.csv` shows each name's OCR confidence and when it was first on screen, plus the readings that were **merged** into another name or **rejected**. A rejected reading can be a real name that was only on screen briefly.
+
+**Step 3 - Dry run, then copy:**
+```bash
+python copy_file_list.py -s /Volumes/CameraCards -s /Volumes/Sound -d /Volumes/Project/Media \
+    --burn-in-names logs/reference.log.burnin.txt -l logs/reference.log -n
+```
+
+Check the `LOOK-ALIKE MATCH` lines. Each is a name that only matched a file once `0`/`O` and `1`/`I`/`l` were treated as the same, so make sure the file it found is the right one:
+```
+  LOOK-ALIKE MATCH: burn-in name 'MVI_001L_S5B8.MXF' matched file: /Volumes/CameraCards/cardA/MVI_0O1l_S5B8.MXF
+```
+
+Then run the same command without `-n` (adding `-p --verify` for progress and checked copies). Names with no matching file are listed in `logs/reference.log.missing.txt`.
+
+Steps 1 and 3 can be one command (`--burn-in reference.mov` with `-s` and `-d`) when the names don't need checking.
+
+### Example 10: Burn-in in the GUI
+
+**Scenario:** The same job as Example 9, from the GUI.
+
+**Steps:**
+1. Launch the GUI as in [Example 8](#example-8-copy-the-files-in-an-edl-from-the-gui).
+2. Under **Source Directories**, click **Add...** for each drive to search; under **Destination Directories**, add where the files should go; next to **Log File**, choose where the log goes.
+3. Under **Input Method**, choose **Video Burn-in**, then **Browse...** to pick `reference.mov`.
+4. Optional: click **Set Burn-in Boxes...**. Drag on the picture to draw a box around each name (up to 4), or click **Auto-Detect**. Move the frame slider to check that each box still fits the longest names; the table under the picture shows what is read in each box on the frame shown.
+5. Leave **Review Names Before Copying** ticked, and click **Run**.
+6. When the video has been read, the **Review Burn-in Names** window opens. Double-click a name to correct it, untick names to leave out, or use **Add Name** for one that was missed. Spellings set aside as misreads are listed unticked, and names read with low confidence are flagged.
+7. Click **Continue** to search and copy the ticked names. The list as reviewed is saved next to the log as `LOG.burnin.reviewed.txt`.
 
 ---
 
@@ -704,6 +772,47 @@ python copy_file_list.py -s "/path/with,comma" -d /dest -f files.txt -l log.txt
 ---
 
 ## Troubleshooting
+
+### Issue: "ModuleNotFoundError: No module named 'chardet'" (or `xxhash`, `cv2`)
+
+**Cause:** The script is being run by a Python that doesn't have the requirements installed. On macOS, `python3` is often Homebrew's Python rather than the virtual environment the requirements were installed into.
+
+**Solution:** Run the script with the environment's Python, or activate the environment first:
+```bash
+venv/bin/python copy_file_list.py ...
+
+# or
+source venv/bin/activate
+python copy_file_list.py ...
+```
+
+To see which Python a command runs: `python3 -c "import sys; print(sys.executable)"`
+
+If only the burn-in packages are missing, `--burn-in` stops with a message naming the missing module (for example `Burn-in scanning needs the 'cv2' module, which is not installed`). The other input methods still work.
+
+---
+
+### Issue: "No burn-in names were found"
+
+**Cause:** No boxes were given, and the automatic search found no text in the video that stays in one place and changes like a file name.
+
+**Solution:** Say where the names are. Use `--burn-in-box X,Y,W,H` (up to four times), or draw the boxes with **Set Burn-in Boxes...** in the GUI. See [Video Burn-in](#8-video-burn-in-ocr) for how a box is written.
+
+---
+
+### Issue: Burn-in names are misread or missing
+
+**Solutions:**
+
+1. **Look at the report** (`LOG.burnin.csv`). Readings marked **rejected** were on screen for fewer than three frames, or never settled on one spelling. Ones marked **merged** were taken as misreadings of a name that was already on screen.
+
+2. **Give the boxes yourself** instead of relying on automatic detection, and leave room in each box for the longest names.
+
+3. **Fix the list before copying.** Use `--burn-in-scan-only`, edit `LOG.burnin.txt`, then copy with `--burn-in-names` (see [Example 9](#example-9-copy-the-clips-named-in-a-reference-videos-burn-in)). In the GUI, leave **Review Names Before Copying** ticked.
+
+4. **Keep the limits in mind.** A name needs to be on screen for about 15 frames to be sure of being caught. Look-alike matching repairs `0`/`O`, `1`/`I`/`l` and dropped spaces, but not a missing character.
+
+---
 
 ### Issue: "File not found" for files that exist
 
@@ -897,6 +1006,9 @@ python copy_file_list.py -s /src -d /dst -f files.txt -l log.txt -p
 **With Verification:**
 - Add ~20-30% to copy time (hash computation)
 
+**Reading a burn-in:**
+- Happens before any searching or copying, and depends on the computer, the frame size and how often the names change. See the limits under [Video Burn-in](#8-video-burn-in-ocr) for measured speeds.
+
 ### Memory Usage
 
 - **CLI:** ~50-100 MB RAM (constant)
@@ -969,13 +1081,17 @@ cat operations.log.missing.txt
 
 ## System Requirements
 
-**Python:** 3.7+
+**Python:**
+- CLI on its own: 3.7+
+- Full `requirements.txt` (GUI and burn-in): tested with Python 3.13. The current releases of `numpy` and `onnxruntime` need Python 3.12 or later.
 
 **Dependencies:**
 - `xxhash` (fast hash computation)
 - `chardet` (encoding detection for EDL files)
 - `PyQt5` (GUI only)
-- `opencv-python-headless`, `rapidocr`, `onnxruntime`, `numpy` (burn-in only; see `requirements-ocr.txt`)
+- `opencv-python-headless`, `rapidocr`, `onnxruntime`, `numpy` (burn-in only)
+
+All of these are listed in `requirements.txt`.
 
 **Platforms:**
 - macOS
@@ -991,7 +1107,7 @@ cat operations.log.missing.txt
 
 ## Running Tests
 
-The tests live in the `tests/` folder and cover both the Python CLI and the zsh script (zsh tests are skipped if zsh isn't installed). The burn-in tests that read real text from video also need the packages in `requirements-ocr.txt`, and are skipped without them.
+The tests live in the `tests/` folder and cover both the Python CLI and the zsh script (zsh tests are skipped if zsh isn't installed). The burn-in tests that read real text from video also need the burn-in packages in `requirements.txt`, and are skipped without them.
 
 ```bash
 pip install -r tests/requirements.txt
@@ -1009,6 +1125,7 @@ For issues, feature requests, or contributions, please refer to the main project
 - Archive restoration
 - Batch file operations
 - EDL-based workflows
+- Pulling the source media named in a reference video's burn-in
 - Asset management
 
 ---

@@ -2,3 +2,15 @@ chardet==5.2.0
 PyQt5==5.15.11
 PyQt5_sip==12.17.0
 xxhash==3.5.0
+
+# Packages for reading burn-in names from video (--burn-in). The rest of the
+# utility works without them.
+#
+# opencv-python-headless is used instead of opencv-python because the
+# regular build clashes with PyQt5.
+# Tested with numpy 2.5.3, onnxruntime 1.29.0, opencv-python-headless 5.1.0
+# and rapidocr 3.10.1.
+numpy
+onnxruntime
+opencv-python-headless
+rapidocr>=3.10,<4

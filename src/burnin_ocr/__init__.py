@@ -13,7 +13,7 @@ utility works without them installed.
 
 import importlib
 
-INSTALL_HINT = "pip install -r requirements-ocr.txt"
+INSTALL_HINT = "pip install -r requirements.txt"
 
 
 class MissingDependencyError(RuntimeError):
@@ -38,5 +38,5 @@ def require(module_name: str):
     except ImportError as e:
         raise MissingDependencyError(
             f"Burn-in scanning needs the '{module_name}' module, which is not installed.\n"
-            f"Install the OCR requirements with: {INSTALL_HINT}"
+            f"Install the requirements with: {INSTALL_HINT}"
         ) from e

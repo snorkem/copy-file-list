@@ -2025,7 +2025,7 @@ def parse_arguments():
                           help='Parse an EDL file to extract source filenames (uses case-insensitive search)')
     file_group.add_argument('--burn-in', dest='burn_in_video', metavar='VIDEO_FILE',
                           help='Read the file names burned into a video and search for them.\n'
-                               'Every frame is checked. Needs the packages in requirements-ocr.txt')
+                               'Every frame is checked. Needs the burn-in packages in requirements.txt')
     file_group.add_argument('--burn-in-names', dest='burn_in_names', metavar='NAMES_FILE',
                           help='Search for the names in a list written by --burn-in (after checking\n'
                                'or editing it), matching them the same way as --burn-in does')
