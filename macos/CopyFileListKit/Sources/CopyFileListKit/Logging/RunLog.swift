@@ -24,7 +24,8 @@ public enum RunLogError: LocalizedError, Equatable {
 ///
 /// A dry run writes none of these except the debug log. Each line is on disk as soon as it is
 /// logged, so a run that is killed keeps its log. A file that cannot be written is reported once
-/// and the run carries on without it.
+/// and the run carries on. Lines it could not take, on a full disk say, are kept and written as soon
+/// as it takes them again.
 public final class RunLog: RunLogging {
     /// Where the files of a run are. All but the log itself are named after it.
     public struct Files: Sendable, Equatable {
@@ -60,10 +61,10 @@ public final class RunLog: RunLogging {
     private let state: OSAllocatedUnfairLock<State>
 
     private struct State {
-        var log: FileHandle?
-        var missing: FileHandle?
-        var existing: FileHandle?
-        var debug: FileHandle?
+        var log: LogFile?
+        var missing: LogFile?
+        var existing: LogFile?
+        var debug: LogFile?
     }
 
     private static let rule = "======================================================"
@@ -96,7 +97,7 @@ public final class RunLog: RunLogging {
 
         if !dryRun {
             let session = clock.compactStamp()
-            func start(_ file: URL, header: String, sessionLine: (_ isNew: Bool) -> String) -> FileHandle? {
+            func start(_ file: URL, header: String, sessionLine: (_ isNew: Bool) -> String) -> LogFile? {
                 do {
                     return try Self.openForAppending(file, header: header, sessionLine: sessionLine)
                 } catch {
@@ -118,7 +119,7 @@ public final class RunLog: RunLogging {
         if debug {
             do {
                 try Data().write(to: files.debug)
-                opened.debug = try FileHandle(forWritingTo: files.debug)
+                opened.debug = LogFile(handle: try FileHandle(forWritingTo: files.debug), url: files.debug)
             } catch {
                 problems.append("Error initializing log file \(files.debug.path): \(error.localizedDescription)")
             }
@@ -141,11 +142,10 @@ public final class RunLog: RunLogging {
     // MARK: RunLogging
 
     public func log(_ message: String, console: Bool) {
-        state.withLockUnchecked { state in
-            Self.write(message, to: &state.log)
-            if console {
-                Self.write(message, to: &state.debug)
-            }
+        write { state in
+            let problem = state.log?.add(message)
+            let debugProblem = console ? state.debug?.add(message) : nil
+            return [problem, debugProblem]
         }
         onLine(message, console)
     }
@@ -153,25 +153,31 @@ public final class RunLog: RunLogging {
     public func debug(_ message: String) {
         guard debugMode else { return }
         let stamped = "\(clock.preciseStamp()) - DEBUG: \(message)"
-        state.withLockUnchecked { state in
-            Self.write(stamped, to: &state.debug)
-        }
+        write { [$0.debug?.add(stamped)] }
         onLine("DEBUG: \(message)", true)
     }
 
     public func logMissing(_ name: String) {
-        state.withLockUnchecked { Self.write(name, to: &$0.missing) }
+        write { [$0.missing?.add(name)] }
     }
 
     public func logExisting(_ fileName: String) {
-        state.withLockUnchecked { Self.write(fileName, to: &$0.existing) }
+        write { [$0.existing?.add(fileName)] }
+    }
+
+    /// Writes to the files, and passes on what went wrong once the files are free again.
+    private func write(_ body: @Sendable (inout State) -> [String??]) {
+        let problems = state.withLockUnchecked(body)
+        for case let problem?? in problems {
+            onLine(problem, true)
+        }
     }
 
     /// Closes the files. Lines logged afterwards still reach the listener.
     public func close() {
         state.withLockUnchecked { state in
-            for handle in [state.log, state.missing, state.existing, state.debug] {
-                try? handle?.close()
+            for file in [state.log, state.missing, state.existing, state.debug] {
+                file?.close()
             }
             state = State()
         }
@@ -181,7 +187,7 @@ public final class RunLog: RunLogging {
 
     /// Opens a file to add to, writing its header and this run's session line. A file that was
     /// already there gets two blank lines before the new header.
-    private static func openForAppending(_ file: URL, header: String, sessionLine: (_ isNew: Bool) -> String) throws -> FileHandle {
+    private static func openForAppending(_ file: URL, header: String, sessionLine: (_ isNew: Bool) -> String) throws -> LogFile {
         let isNew = !FileManager.default.fileExists(atPath: file.path)
         if isNew {
             try Data().write(to: file)
@@ -189,17 +195,54 @@ public final class RunLog: RunLogging {
         let handle = try FileHandle(forWritingTo: file)
         try handle.seekToEnd()
         try handle.write(contentsOf: Data("\(isNew ? "" : "\n\n")\(header)\n\(sessionLine(isNew))\n".utf8))
-        return handle
+        return LogFile(handle: handle, url: file)
+    }
+}
+
+/// One of the files of a run, open for adding to.
+private struct LogFile {
+    private let handle: FileHandle
+    private let url: URL
+
+    /// What the file has not been able to take yet.
+    private var unwritten = Data()
+    private var wasReported = false
+
+    init(handle: FileHandle, url: URL) {
+        self.handle = handle
+        self.url = url
     }
 
-    /// Adds a line to a file. A file that fails is dropped, so one bad volume does not slow every line.
-    private static func write(_ line: String, to handle: inout FileHandle?) {
-        guard let open = handle else { return }
-        do {
-            try open.write(contentsOf: Data("\(line)\n".utf8))
-        } catch {
-            try? open.close()
-            handle = nil
+    /// Adds a line, after any that could not be written before.
+    ///
+    /// - Returns: What to tell the user, the first time the file cannot be written.
+    mutating func add(_ line: String) -> String? {
+        unwritten.append(contentsOf: line.utf8)
+        unwritten.append(UInt8(ascii: "\n"))
+        guard let code = writeOut(), !wasReported else { return nil }
+        wasReported = true
+        return "Warning: Could not write to the log file \(url.path): \(String(cString: strerror(code)))"
+    }
+
+    /// Writes as much as the file will take.
+    ///
+    /// - Returns: The system's error number when that was not everything.
+    private mutating func writeOut() -> Int32? {
+        while !unwritten.isEmpty {
+            let count = unwritten.withUnsafeBytes { Darwin.write(handle.fileDescriptor, $0.baseAddress, $0.count) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                return errno
+            }
+            unwritten = Data(unwritten.dropFirst(count))
         }
+        return nil
+    }
+
+    func close() {
+        // A last try for lines still waiting
+        var last = self
+        _ = last.writeOut()
+        try? handle.close()
     }
 }

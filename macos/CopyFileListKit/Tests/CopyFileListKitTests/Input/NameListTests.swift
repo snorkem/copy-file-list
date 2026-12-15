@@ -5,6 +5,23 @@ import Testing
 @Suite struct NameListTests {
     // MARK: The rule for one line
 
+    @Test func theHeadingsOfAMissingListAreNotNames() {
+        // The list of names one run did not find is what the next run often looks for
+        let text = """
+            === Missing Files Log ===
+            === First Session: 20261215_104207 ===
+            A001_C002
+
+
+            === Missing Files Log ===
+            === Session: 20261215_113000 ===
+            A001_C003.mov
+            === Existing Files Log ===
+            === not a heading ===
+            """
+        #expect(NameList.parse(text) == ["A001_C002", "A001_C003.mov", "=== not a heading ==="])
+    }
+
     @Test func spacesAndTabsAroundANameAreRemoved() {
         #expect(NameList.parse("  A001_C002.mov  \n\tB001_C001.mxf\t \n") == ["A001_C002.mov", "B001_C001.mxf"])
     }

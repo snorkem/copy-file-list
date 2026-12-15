@@ -9,6 +9,8 @@ public enum RunPhase: Sendable, Hashable {
     case findingBurnInBoxes
     case scanningVideo
     case searching
+    /// With Verify on, comparing the contents of files already at a destination with their originals.
+    case comparing(destination: URL, number: Int, of: Int)
     /// Copying to one destination, counted from 1.
     case copying(destination: URL, number: Int, of: Int)
 }
@@ -70,6 +72,9 @@ public enum RunEvent: Sendable {
 
     /// A name with no file to copy.
     case missing(name: String)
+
+    /// Progress through the files found, while those already at the destination are compared.
+    case compareProgress(file: URL, done: Int, of: Int)
 
     case copyProgress(CopyProgress)
 

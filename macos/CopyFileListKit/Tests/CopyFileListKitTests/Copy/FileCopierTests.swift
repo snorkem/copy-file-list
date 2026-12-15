@@ -569,7 +569,52 @@ import Testing
         #expect(log.lines.map { CopyTestSupport.PythonLine(message: $0.message, console: $0.console) } == python.lines)
     }
 
+    // MARK: A copy that did not arrive whole
+
+    @Test func aCopyShorterThanItsSourceIsNotTakenForAWholeOne() throws {
+        let source = try tree.file("src/clip.mov", bytes: 5_000)
+        let copy = try tree.file("dest/.clip.mov.partial", bytes: 1_000)
+
+        #expect(throws: CopyError.incomplete(arrived: 1_000, of: 5_000)) { try FileCopier.checkSize(of: copy, against: source) }
+        #expect(CopyError.incomplete(arrived: 1_000, of: 5_000).localizedDescription == "The copy is incomplete: 1000 of 5000 bytes arrived")
+        try FileCopier.checkSize(of: source, against: source)
+    }
+
+    @Test func aSourceProtectedFromDeletionIsCopied() async throws {
+        // An access rule that came along with the copy would keep it from being given its name
+        let source = try tree.file("src/clip.mov", "source data")
+        let chmod = try Process.run(URL(fileURLWithPath: "/bin/chmod"), arguments: ["+a", "everyone deny delete", source.path])
+        chmod.waitUntilExit()
+        try #require(chmod.terminationStatus == 0)
+
+        let outcome = await FileCopier(log: log).copy([planned("src/clip.mov", "dest/clip.mov")])
+
+        #expect(outcome.failures.map(\.message) == [])
+        #expect(destFiles == ["clip.mov"])
+    }
+
     // MARK: Cancelling
+
+    @Test func cancellingWhileACopyIsCheckedStopsWithoutCallingItAFailure() async throws {
+        try tree.file("src/clip.mov", bytes: 5 * 1024 * 1024)
+        let file = planned("src/clip.mov", "dest/clip.mov")
+        var copier = FileCopier(verify: true, log: log)
+        copier.progressInterval = .zero
+        let ready = copier
+
+        let outcome = await Task {
+            await ready.copy([file]) { event in
+                // All the data is across, so what is left of this file is the check
+                guard let progress = event.progress, progress.bytesDone == 5 * 1024 * 1024 else { return }
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }.value
+
+        #expect(outcome.cancelled)
+        #expect(outcome.copied.isEmpty && outcome.failures.isEmpty)
+        #expect(destFiles.isEmpty)
+        #expect(log.messages.isEmpty)
+    }
 
     @Test func cancellingInTheMiddleOfALargeFileStopsPromptlyAndLeavesNothingBehind() async throws {
         let size: UInt64 = 768 * 1024 * 1024

@@ -30,6 +30,7 @@ import Testing
 
     private func summary(_ change: (inout RunSummary) -> Void = { _ in }) -> RunSummary {
         var summary = RunSummary()
+        summary.namesProcessed = 5
         change(&summary)
         return summary
     }
@@ -80,6 +81,26 @@ import Testing
         let monitor = await finishedRun([.finished(summary { $0.destinationsSkipped = 1 })])
         #expect(monitor.state == .finished(.finishedWithProblems))
         #expect(monitor.statusText == "Finished with problems: 1 destination was skipped. No files copied.")
+    }
+
+    @Test func aFolderThatCouldNotBeSearchedMakesTheRunEndWithProblems() async {
+        let monitor = await finishedRun([.finished(summary { $0.foldersNotSearched = 1; $0.namesMissing = 3 })])
+        #expect(monitor.state == .finished(.finishedWithProblems))
+        #expect(monitor.statusText == "Finished with problems: 1 folder could not be searched. No files copied, 3 names not found.")
+    }
+
+    @Test(arguments: [
+        (RunInput.burnInVideo(URL(fileURLWithPath: "/ref.mov"), boxes: [], scanOnly: false), "No file names were found in the video."),
+        (.burnInVideo(URL(fileURLWithPath: "/ref.mov"), boxes: [Box(x: 0, y: 0, width: 0.5, height: 0.1)], scanOnly: true),
+         "No names were read in the boxes set. Check them with Set Boxes…"),
+        (.edl(URL(fileURLWithPath: "/reel.edl")), "The EDL names no files."),
+        (.fileList(URL(fileURLWithPath: "/pull.txt")), "The list has no names in it."),
+    ])
+    func aRunWithNothingToLookForIsNotASuccess(input: RunInput, text: String) async {
+        let monitor = RunMonitor(starter: scripted([.finished(RunSummary())]))
+        await monitor.start(RunOptions(logFile: options.logFile, input: input), kind: .copy)?.value
+        #expect(monitor.state == .finished(.finishedWithProblems))
+        #expect(monitor.statusText == text)
     }
 
     @Test func anErrorFromTheRunIsShownAsItsReason() async {
@@ -274,6 +295,14 @@ import Testing
         #expect(monitor.currentFile == file("A001.mov"))
     }
 
+    @Test func comparingWhatIsAlreadyThereSaysSoAndShowsHowFarItIs() {
+        let monitor = RunMonitor(starter: scripted([]))
+        monitor.apply([.phase(.comparing(destination: pulls, number: 1, of: 1)), .compareProgress(file: file("B.mov"), done: 3, of: 12)])
+        #expect(monitor.statusText == "Checking the files already in Pulls: 3 of 12 files")
+        #expect(monitor.fraction == 0.25)
+        #expect(monitor.currentFile == file("B.mov"))
+    }
+
     @Test func copyingToSeveralDestinationsSaysWhichOne() {
         let monitor = RunMonitor(starter: scripted([]))
         monitor.apply([.phase(.copying(destination: pulls, number: 2, of: 3))])
@@ -294,7 +323,7 @@ import Testing
 
     @Test func manyEventsAllArrive() async {
         var events: [RunEvent] = (0..<5000).map { .log("line \($0)", console: true) }
-        events.append(.finished(RunSummary()))
+        events.append(.finished(summary()))
         let monitor = await finishedRun(events)
         #expect(monitor.logLines.count == 5000)
         #expect(monitor.logLines.last == "line 4999")

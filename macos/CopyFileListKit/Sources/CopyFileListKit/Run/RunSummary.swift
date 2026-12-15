@@ -45,6 +45,10 @@ public struct RunSummary: Sendable, Equatable {
     /// Destinations skipped because they were short of space or could not be used.
     public var destinationsSkipped = 0
 
+    /// Folders that could not be searched, in full or in part: one that went away or that macOS
+    /// would not open. Names may be missing because of it.
+    public var foldersNotSearched = 0
+
     public var elapsed: TimeInterval = 0
 
     /// Time spent copying, which the transfer speed is measured over.
@@ -60,7 +64,7 @@ public struct RunSummary: Sendable, Equatable {
 
     /// Whether the run did everything it set out to do. Names that were not found do not count against it.
     public var succeeded: Bool {
-        !cancelled && copyFailures == 0 && destinationsSkipped == 0
+        !cancelled && copyFailures == 0 && destinationsSkipped == 0 && foldersNotSearched == 0
     }
 
     public var averageBytesPerSecond: Double {

@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import CopyFileListKit
 
@@ -258,6 +259,58 @@ struct CopyRunTests {
         #expect(verified.lines.contains("Verification: Enabled"))
     }
 
+    @Test func withVerifyComparingWhatIsThereHasAPhaseAndProgressOfItsOwn() async throws {
+        try tree.file("pulls/A001_C001.mov", "first clip")
+        try tree.file("pulls/A001_C002.mov", "another size")
+
+        let result = await finish(options(.names(["A001"])) { $0.verify = true; $0.firstMatchOnly = false })
+
+        #expect(result.phases == [
+            .readingInput, .searching,
+            .copying(destination: pulls, number: 1, of: 1),
+            .comparing(destination: pulls, number: 1, of: 1),
+            .copying(destination: pulls, number: 1, of: 1),
+        ])
+        // Only a file of the right size has to be read
+        let compared = result.events.compactMap { event -> String? in
+            guard case .compareProgress(let file, let done, let total) = event else { return nil }
+            return "\(file.lastPathComponent) \(done) of \(total)"
+        }
+        #expect(compared == ["A001_C001.mov 0 of 3"])
+        #expect(result.summary?.filesSkipped == 1 && result.summary?.filesCopied == 2)
+    }
+
+    @Test func cancellingWhileExistingFilesAreComparedStopsThere() async throws {
+        try tree.file("cards/A/clips/A001_C001.mov", bytes: 4 * 1024 * 1024)
+        try tree.file("pulls/A001_C001.mov", bytes: 4 * 1024 * 1024)
+        try tree.file("pulls/A001_C002.mov", "another size")
+
+        let result = await finish(options(.names(["A001"])) { $0.verify = true; $0.firstMatchOnly = false }) { event in
+            if case .compareProgress = event { true } else { false }
+        }
+
+        let summary = try #require(result.summary)
+        #expect(summary.cancelled)
+        #expect(summary.filesCopied == 0 && summary.filesReplaced == 0 && summary.filesSkipped == 0)
+        #expect(try tree.contents("pulls/A001_C002.mov") == "another size")
+        #expect(!result.lines.contains { $0.contains("REPLACING") })
+    }
+
+    @Test func onlyFilesThatWereReplacedAreCountedAsReplaced() async throws {
+        // The source of one of the two cannot be read, so the old file stays
+        try tree.file("pulls/A001_C001.mov", "cut short")
+        try tree.file("pulls/A001_C002.mov", "cut")
+        let unreadable = tree.url("cards/A/clips/A001_C002.mov")
+        try CopyTestSupport.setPermissions(0, of: unreadable)
+        defer { try? CopyTestSupport.setPermissions(0o644, of: unreadable) }
+
+        let result = await finish(options(.names(["A001_C001", "A001_C002"])))
+
+        #expect(result.summary?.copyFailures == 1)
+        #expect(result.summary?.filesReplaced == 1)
+        #expect(try tree.contents("pulls/A001_C002.mov") == "cut")
+    }
+
     // MARK: Sources and destinations
 
     @Test func everyDestinationGetsEveryFile() async throws {
@@ -291,6 +344,42 @@ struct CopyRunTests {
         #expect(summary.filesFound == 1)
         #expect(summary.duplicatesSkipped == 0)
         #expect(summary.filesSkipped == 1)
+    }
+
+    @Test func copyingToTheTopOfTheDriveTheSourceIsOnFindsTheFiles() async throws {
+        let result = await finish(options(.names(["A001_C001", "B001_C001"])) { $0.destinations = [tree.url("cards")] })
+
+        let summary = try #require(result.summary)
+        #expect(summary.filesCopied == 2)
+        #expect(summary.namesMissing == 0)
+        #expect(try tree.contents("cards/A001_C001.mov") == "first clip")
+    }
+
+    @Test func aSourceThatIsAlsoADestinationEndsTheRunWithProblems() async throws {
+        let result = await finish(options(.names(["A001_C001"])) { $0.destinations = [cardB] })
+
+        let summary = try #require(result.summary)
+        #expect(summary.filesCopied == 1)
+        #expect(summary.foldersNotSearched == 1)
+        #expect(!summary.succeeded)
+        #expect(result.consoleLines.contains("Folders that could not be searched: 1"))
+    }
+
+    @Test func aSourceThatGoesAwayOnceTheRunHasStartedIsNotPassedOffAsMissingNames() async throws {
+        // As a card pulled out while a burn-in is being read
+        let cardB = cardB
+        let events = OSAllocatedUnfairLock(initialState: [RunEvent]())
+        try await CopyRun(options: options(.names(["A001_C001", "B001_C001"])), tool: "the tests", clock: harnessClock).run { event in
+            events.withLock { $0.append(event) }
+            if case .phase(.readingInput) = event { try? FileManager.default.removeItem(at: cardB) }
+        }
+        let result = RunResult(events: events.withLock { $0 })
+
+        let summary = try #require(result.summary)
+        #expect(summary.filesCopied == 1 && summary.namesMissing == 1)
+        #expect(summary.foldersNotSearched == 1)
+        #expect(!summary.succeeded)
+        #expect(result.consoleLines.contains("Warning: Source directory does not exist: \(cardB.path)"))
     }
 
     @Test func aDestinationThatCannotBeMadeIsSkippedAndTheOthersCarryOn() async throws {
@@ -394,6 +483,24 @@ struct CopyRunTests {
         #expect(result.errorMessage?.hasPrefix("Invalid exclude regex pattern: *.mov - ") == true)
         #expect(!result.phases.contains(.searching))
         #expect(!tree.exists("pulls"))
+    }
+
+    @Test func anExcludeExpressionThatCannotBeReadIsReportedBeforeAnythingIsRead() async throws {
+        // Reading a burn-in can take many minutes, so the mistake must not wait until after it
+        let result = await finish(options(.burnInVideo(try tree.file("ref.mov"), boxes: [], scanOnly: true)) {
+            $0.useRegex = true
+            $0.excludePatterns = ["*.mov"]
+        })
+
+        #expect(result.errorMessage?.hasPrefix("Invalid exclude regex pattern: *.mov - ") == true)
+        #expect(result.phases.isEmpty)
+    }
+
+    @Test func aBurnInNameWhoseFileIsExcludedCountsItOnce() async throws {
+        let names = try tree.file("names.txt", "A001_C001\n")
+        let result = await finish(options(.burnInNames(names)) { $0.excludePatterns = ["*.mov"] })
+
+        #expect(result.summary?.excludedByPattern == 1)
     }
 
     @Test func filesOverTheSizeLimitAreLeftAndCounted() async throws {

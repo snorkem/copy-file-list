@@ -66,6 +66,9 @@ public final class AppModel {
     /// The run to start once the names read from a burn-in have been checked. Its input is filled in then.
     @ObservationIgnored private var runAfterReview: (options: RunOptions, kind: RunKind, video: URL)?
 
+    /// The last review that was gone on from, and the video it was of.
+    @ObservationIgnored private var lastReview: (video: URL, review: NameReview)?
+
     /// - Parameters:
     ///   - store: Where the settings are kept between launches.
     ///   - openVideo: Opens a video for setting its burn-in boxes.
@@ -110,10 +113,13 @@ public final class AppModel {
         var scan = options
         scan.input = .burnInVideo(video, boxes: boxes, scanOnly: true)
         return follow(scan, kind: kind) { [self] in
-            guard monitor.state == .finished(.succeeded) else { return }
+            // A scan that read no names is reviewed as well: names can be added by hand, and a reading
+            // that was rejected can be ticked
+            guard let summary = monitor.summary, summary.succeeded else { return }
             let report = RunLog.Files(logFile: options.logFile).burnInReport
             do {
-                sheet = .review(NameReview(report: try ScanReport.readReport(report), videoName: video.lastPathComponent))
+                let earlier = lastReview?.video == video ? lastReview?.review : nil
+                sheet = .review(NameReview(report: try ScanReport.readReport(report), videoName: video.lastPathComponent, continuing: earlier))
                 runAfterReview = (options, kind, video)
                 monitor.waitForReview()
             } catch {
@@ -167,6 +173,7 @@ public final class AppModel {
             return nil
         }
         options.input = .burnInNames(file)
+        lastReview = (next.video, review)
         sheet = nil
         runAfterReview = nil
         return follow(options, kind: next.kind, continuing: true)
@@ -204,6 +211,37 @@ public final class AppModel {
         if !monitor.missing.isEmpty { return .missing }
         if !monitor.copied.isEmpty { return .copied }
         return .log
+    }
+
+    /// A list's name, with how many entries it holds once it holds any.
+    public func title(of tab: ResultsTab) -> String {
+        let name = tab == .copied && isDryRun ? "Would Copy" : tab.title
+        guard let count = count(in: tab), count > 0 else { return name }
+        return "\(name) \(count.formatted())"
+    }
+
+    /// The lists on screen are of a dry run: nothing in them has been copied.
+    public var isDryRun: Bool { monitor.kind == .dryRun }
+
+    /// What to say in place of a list that is empty once a run is over. `nil` before the first run,
+    /// and while one is going on.
+    public func emptyNote(in tab: ResultsTab) -> String? {
+        guard case .finished = monitor.state, count(in: tab) == 0 else { return nil }
+        guard let summary = monitor.summary else { return "The run could not be carried out." }
+        switch tab {
+        case .copied:
+            return isDryRun ? "Nothing would be copied." : "Nothing was copied."
+        case .missing:
+            // Only a search that got to its end can say that nothing is missing
+            if summary.cancelled { return "The run was stopped before it finished." }
+            return summary.scanOnly || summary.namesProcessed == 0 ? "No names were searched for." : "Every name was found."
+        case .skipped:
+            return "Nothing was skipped."
+        case .failed:
+            return "Nothing failed."
+        case .log:
+            return nil
+        }
     }
 
     /// How many entries a list holds. The log has no count.

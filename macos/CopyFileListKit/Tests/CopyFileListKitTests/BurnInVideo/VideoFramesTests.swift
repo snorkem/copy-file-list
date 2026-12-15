@@ -70,6 +70,36 @@ struct VideoFramesTests {
         return Double(total) / Double(first.count)
     }
 
+    /// A turn of a frame's brightness: what is at `from(column, row)` goes to each place.
+    private func turned(_ luma: [UInt8], width: Int, to newWidth: Int, _ from: (Int, Int) -> (Int, Int)) -> [UInt8] {
+        luma.indices.map { index in
+            let (column, row) = from(index % newWidth, index / newWidth)
+            return luma[row * width + column]
+        }
+    }
+
+    @Test(arguments: [90, 180, 270])
+    func aVideoThatIsShownTurnedIsReadTheWayItIsShown(degrees: Int) async throws {
+        // As a phone held upright records: the picture lies on its side in the file
+        let upright = try await clip("upright.mp4")
+        let url = tree.url("turned.mp4")
+        try await ClipWriter.write(to: url, shots: Self.shots, framesPerShot: 6, width: 640, height: 360,
+                                   transform: CGAffineTransform(rotationAngle: Double(degrees) * .pi / 180))
+        let video = try await VideoFrames.open(url)
+        let stored = try #require(try await frame(3, of: try await VideoFrames.open(upright)))
+
+        let isOnItsSide = degrees != 180
+        #expect(video.width == (isOnItsSide ? 360 : 640))
+        #expect(video.height == (isOnItsSide ? 640 : 360))
+        let expected = switch degrees {
+        case 90: turned(stored, width: 640, to: 360) { column, row in (row, 359 - column) }
+        case 180: turned(stored, width: 640, to: 640) { column, row in (639 - column, 359 - row) }
+        default: turned(stored, width: 640, to: 360) { column, row in (639 - row, column) }
+        }
+        #expect(difference(try #require(try await frame(3, of: video)), expected) < 3)
+        #expect(difference(try await allFrames(of: video)[3], expected) < 3)
+    }
+
     @Test func saysWhatTheVideoHolds() async throws {
         let video = try await VideoFrames.open(try await clip())
 

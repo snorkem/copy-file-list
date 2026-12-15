@@ -8,6 +8,7 @@ A powerful tool for searching and copying files across multiple directories with
 - [Overview](#overview)
 - [CLI Version](#cli-version)
 - [GUI Version](#gui-version)
+- [macOS App](#macos-app)
 - [Features](#features)
 - [Usage Examples](#usage-examples)
 - [Advanced Usage](#advanced-usage)
@@ -54,6 +55,8 @@ This utility searches for files across multiple source directories and copies th
 ✅ **Two Interfaces:**
 - **CLI:** Fast, scriptable, automation-friendly
 - **GUI:** Point-and-click setup, live progress and console output, a review step for burn-in names
+
+On a Mac there is also a [native app](#macos-app) that needs no Python.
 
 ---
 
@@ -209,6 +212,14 @@ The CLI's `--debug` option has no checkbox in the GUI.
 - **Files Processed:** meant to list each file as it is copied. At present it stays empty, because the copy tool writes those lines only to the log file.
 
 The log file is written just as it is when the tool is run from the command line, and lists every file copied. A dry run doesn't write a log file; it only prints to the console.
+
+---
+
+## macOS App
+
+The `macos/` folder holds a native Mac app with the same features as the GUI: file lists, EDLs and video burn-ins, with the box and review screens. It is written in Swift and needs no Python or other installs. It requires macOS 14 or later and runs on Apple silicon and Intel Macs.
+
+It has its own version number (1.0) and is built from source with Xcode. See [macos/README.md](macos/README.md) for how to build and use it, and for the few places where it differs from the Python tool on purpose.
 
 ---
 
@@ -1116,6 +1127,8 @@ The tests live in the `tests/` folder and cover both the Python CLI and the zsh 
 pip install -r tests/requirements.txt
 python -m pytest tests
 ```
+
+The macOS app has its own tests: see [macos/README.md](macos/README.md#tests).
 
 ---
 

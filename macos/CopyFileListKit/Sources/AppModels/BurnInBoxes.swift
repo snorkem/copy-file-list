@@ -84,6 +84,8 @@ public final class BurnInBoxes: Identifiable {
     @ObservationIgnored private let opener: BoxesVideoOpener
     /// How long the boxes and the slider have to be still before the boxes are read.
     @ObservationIgnored private let readDelay: Duration
+    /// How long a read may take before the window says what the wait is for.
+    @ObservationIgnored private let longRead: Duration
     @ObservationIgnored private var opened: (any BoxesVideo)?
     @ObservationIgnored private var isClosed = false
     @ObservationIgnored private var boxesBeforeDrag: [Box] = []
@@ -93,9 +95,11 @@ public final class BurnInBoxes: Identifiable {
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var finding: Task<Void, Never>?
 
-    public init(video: URL, boxes: [Box], readDelay: Duration = .milliseconds(300), opener: @escaping BoxesVideoOpener) {
+    public init(video: URL, boxes: [Box], readDelay: Duration = .milliseconds(300), longRead: Duration = .seconds(3),
+                opener: @escaping BoxesVideoOpener) {
         self.video = video
         self.readDelay = readDelay
+        self.longRead = longRead
         self.opener = opener
         editor = BoxEditor(boxes: boxes)
         boxesChanged()
@@ -242,6 +246,16 @@ public final class BurnInBoxes: Identifiable {
         reading = Task {
             do {
                 try await Task.sleep(for: readDelay)
+                // What was said before, such as what Auto-Detect found, is said again afterwards
+                let before = status
+                let notice = Task {
+                    try await Task.sleep(for: longRead)
+                    status = Self.preparingText
+                }
+                defer {
+                    notice.cancel()
+                    if status == Self.preparingText { status = before }
+                }
                 let names = try await opened.names(in: frame, boxes: boxes)
                 guard !Task.isCancelled else { return }
                 readings = names.map { .names($0) }
@@ -296,12 +310,14 @@ public final class BurnInBoxes: Identifiable {
         finding?.cancel()
     }
 
+    private static let preparingText = "Getting text recognition ready… The first time on this Mac takes about a minute."
+
     private func showFinding(_ step: VideoScan.Step) {
         // The last steps can arrive after the search has ended
         guard isFinding, finding?.isCancelled != true else { return }
         switch step {
         case .preparingTextRecognition:
-            status = "Getting text recognition ready… The first time on this Mac takes about a minute."
+            status = Self.preparingText
         case .findingBoxes(let done, let total):
             status = "Looking for burn-in names…" + (done > 0 ? " \(done * 100 / max(1, total))%" : "")
         case .scanning:

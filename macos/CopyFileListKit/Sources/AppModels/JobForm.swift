@@ -75,8 +75,10 @@ public final class JobForm {
     /// A form with the starting values, or with the folders, log file and switches saved from last time.
     public init(settings: JobSettings? = nil) {
         guard let settings else { return }
-        sources = settings.sources.map { URL(fileURLWithPath: $0) }
-        destinations = settings.destinations.map { URL(fileURLWithPath: $0) }
+        // Said to be folders, or macOS looks at each to find out: one on a server that does not
+        // answer would hold up the app's launch
+        sources = settings.sources.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        destinations = settings.destinations.map { URL(fileURLWithPath: $0, isDirectory: true) }
         logFile = settings.logFile
         useRegex = settings.useRegex
         firstMatchOnly = settings.firstMatchOnly
@@ -134,7 +136,7 @@ public final class JobForm {
             var isFolder: ObjCBool = false
             guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue,
                   listed.insert(path).inserted else { continue }
-            folders.append(URL(fileURLWithPath: path))
+            folders.append(URL(fileURLWithPath: path, isDirectory: true))
         }
         return folders
     }

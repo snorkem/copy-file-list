@@ -32,16 +32,18 @@ nonisolated final class FakeBoxesVideo: BoxesVideo {
     private let emptyWidths: Set<Int>
     private let readingFails: Bool
     private let frameDelay: Duration
+    private let readTime: Duration
     private let finding: Finding
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     init(frameCount: Int = 12, unreadable: Set<Int> = [], emptyWidths: Set<Int> = [], readingFails: Bool = false,
-         frameDelay: Duration = .zero, finding: Finding = .finds([], leftOut: 0)) {
+         frameDelay: Duration = .zero, readTime: Duration = .zero, finding: Finding = .finds([], leftOut: 0)) {
         self.frameCount = frameCount
         self.unreadable = unreadable
         self.emptyWidths = emptyWidths
         self.readingFails = readingFails
         self.frameDelay = frameDelay
+        self.readTime = readTime
         self.finding = finding
     }
 
@@ -61,6 +63,7 @@ nonisolated final class FakeBoxesVideo: BoxesVideo {
 
     func names(in frame: BurnInPreview.Frame, boxes: [Box]) async throws -> [[String]] {
         state.withLock { $0.readsStarted += 1 }
+        try await Task.sleep(for: readTime)
         if readingFails { throw Failure() }
         return boxes.map { box in
             let width = Int((box.width * 100).rounded())

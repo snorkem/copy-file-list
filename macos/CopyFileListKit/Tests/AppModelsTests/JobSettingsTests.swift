@@ -6,7 +6,7 @@ import Testing
 @Suite struct JobSettingsTests {
     /// A settings store of its own, removed when the test is over.
     private func temporaryDefaults() -> (UserDefaults, String) {
-        let name = "copyfilelist-tests-\(UUID().uuidString)"
+        let name = temporarySettingsName()
         return (UserDefaults(suiteName: name)!, name)
     }
 
@@ -27,8 +27,8 @@ import Testing
         SettingsStore(defaults: defaults).save(form.settings)
 
         let restored = JobForm(settings: SettingsStore(defaults: defaults).load())
-        #expect(restored.sources == form.sources)
-        #expect(restored.destinations == form.destinations)
+        #expect(restored.sources.map(\.path) == form.sources.map(\.path))
+        #expect(restored.destinations.map(\.path) == form.destinations.map(\.path))
         #expect(restored.logFile == "~/Documents/pull.log")
         #expect(restored.useRegex)
         #expect(!restored.firstMatchOnly)

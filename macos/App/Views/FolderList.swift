@@ -22,15 +22,16 @@ struct FolderList: View {
 
     @State private var selection: Set<URL> = []
     @State private var isDropTarget = false
-    /// Goes up whenever the folders should be looked at again: a drive may have come or gone.
-    @State private var looks = 0
+    @State private var watch = FolderWatch()
+    // The lists are switched off during a run
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.headline)
             List(folders, id: \.self, selection: $selection) { folder in
-                FolderRow(folder: folder, use: use, looks: looks)
+                FolderRow(folder: folder, use: use, reach: watch.reach(of: folder))
             }
             .listStyle(.bordered)
             .environment(\.defaultMinListRowHeight, 22)
@@ -71,11 +72,16 @@ struct FolderList: View {
             }
             .buttonStyle(.borderless)
         }
+        .onChange(of: folders, initial: true) { look() }
+        // The end of a run, which may have made a folder
+        .onChange(of: isEnabled) { look() }
         // A drive plugged in or pulled out, or the user coming back from the Finder
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in looks += 1 }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in looks += 1 }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in looks += 1 }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in look() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in look() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in look() }
     }
+
+    private func look() { watch.look(at: folders) }
 
     private func removeSelection() {
         remove(selection)
@@ -88,16 +94,11 @@ struct FolderList: View {
 private struct FolderRow: View {
     let folder: URL
     let use: FolderList.Use
-    /// Not used for anything but to have the row look at the folder again when it changes.
-    let looks: Int
-
-    // The lists are switched off during a run, so this changes when a run ends, and the row
-    // looks again: the run may have made the folder.
-    @Environment(\.isEnabled) private var isEnabled
+    /// `nil` until the folder has been looked at.
+    let reach: FolderReach?
 
     var body: some View {
-        let _ = isEnabled
-        let note = Self.note(for: FolderReach.of(folder), use: use)
+        let note = reach.flatMap { Self.note(for: $0, use: use) }
         HStack(spacing: 6) {
             icon(warns: note?.warns)
             Text(folder.lastPathComponent)
@@ -118,6 +119,8 @@ private struct FolderRow: View {
         .help(folder.path)
     }
 
+    private var isDrive: Bool { folder.pathComponents.count == 3 && folder.pathComponents[1] == "Volumes" }
+
     /// What to say beside a folder that is not there, and whether a run would be stopped by it.
     private static func note(for reach: FolderReach, use: FolderList.Use) -> (text: String, warns: Bool)? {
         switch (reach, use) {
@@ -129,13 +132,14 @@ private struct FolderRow: View {
         }
     }
 
-    /// The folder's own icon, a warning for one a run cannot use, or a faint folder for one that
+    /// A folder or a drive, a warning for one a run cannot use, or a faint folder for one that
     /// is yet to be made.
     @ViewBuilder
     private func icon(warns: Bool?) -> some View {
         switch warns {
         case nil:
-            Image(nsImage: NSWorkspace.shared.icon(forFile: folder.path))
+            // Not the folder's own icon: fetching that waits for the drive it is on
+            Image(nsImage: NSWorkspace.shared.icon(for: isDrive ? .volume : .folder))
                 .resizable()
                 .frame(width: 16, height: 16)
         case true?:

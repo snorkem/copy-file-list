@@ -108,6 +108,28 @@ import Testing
         #expect(model.status == "The text could not be read.")
     }
 
+    @Test func aLongReadSaysWhatItIsWaitingForUntilItIsDone() async {
+        // The first read on a Mac waits most of a minute for macOS to get its text recognition ready
+        let video = FakeBoxesVideo(readTime: .milliseconds(200))
+        let model = BurnInBoxes(video: file, boxes: [first], readDelay: .zero, longRead: .milliseconds(10)) { _ in video }
+        await model.open().value
+
+        #expect(await eventually { model.status == "Getting text recognition ready… The first time on this Mac takes about a minute." })
+        #expect(model.readings == [.waiting])
+        #expect(await eventually { model.readings == [.names(["frame 6", "box 40"])] })
+        #expect(model.status == "")
+    }
+
+    @Test func aQuickReadSaysNothingAboutWaiting() async throws {
+        let video = FakeBoxesVideo()
+        let model = BurnInBoxes(video: file, boxes: [first], readDelay: .zero, longRead: .milliseconds(60)) { _ in video }
+        await model.open().value
+        #expect(await eventually { model.readings == [.names(["frame 6", "box 40"])] })
+
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(model.status == "")
+    }
+
     @Test func withNoBoxesNothingIsRead() async {
         let video = FakeBoxesVideo()
         let model = await opened(video)
@@ -180,6 +202,19 @@ import Testing
         #expect(model.status == "Found 12 boxes. Check them against the picture. "
             + "2 more name fields were found than the 12 that can be scanned, and were left out. "
             + "Set the burn-in boxes by hand to choose which are read.")
+    }
+
+    @Test func whatAutoDetectSaysIsStillThereAfterALongRead() async {
+        let video = FakeBoxesVideo(readTime: .milliseconds(100), finding: .finds([first], leftOut: 2))
+        let model = BurnInBoxes(video: file, boxes: [], readDelay: .zero, longRead: .milliseconds(10)) { _ in video }
+        await model.open().value
+        await model.findBoxes()?.value
+        let found = model.status
+        #expect(found.hasPrefix("Found 1 box."))
+
+        #expect(await eventually { model.status.hasPrefix("Getting text recognition ready") })
+        #expect(await eventually { model.readings == [.names(["frame 6", "box 40"])] })
+        #expect(model.status == found)
     }
 
     @Test func autoDetectThatFindsNothingKeepsTheBoxesSet() async {

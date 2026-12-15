@@ -10,6 +10,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return AppModel(starter: Engine.start)
     }()
 
+    /// Names and patterns are typed here, and every character counts. With the Mac's typing helpers
+    /// on, `*--proxy*` turns into `*—proxy*` and straight quotes into curly ones, and nothing matches.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        for helper in ["QuoteSubstitution", "DashSubstitution", "PeriodSubstitution", "Capitalization", "SpellingCorrection", "TextReplacement"] {
+            UserDefaults.standard.set(false, forKey: "NSAutomatic\(helper)Enabled")
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
         Snapshot.applyAppearanceIfRequested()

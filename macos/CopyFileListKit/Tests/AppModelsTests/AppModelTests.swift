@@ -10,7 +10,7 @@ import Testing
     /// An app whose runs report the given events, with settings kept apart from the real ones.
     private func makeModel(_ events: [RunEvent] = [.finished(RunSummary())],
                            started: OSAllocatedUnfairLock<[RunOptions]>? = nil) -> (AppModel, UserDefaults, String) {
-        let name = "copyfilelist-tests-\(UUID().uuidString)"
+        let name = temporarySettingsName()
         let defaults = UserDefaults(suiteName: name)!
         let model = AppModel(store: SettingsStore(defaults: defaults)) { options in
             started?.withLock { $0.append(options) }
@@ -74,7 +74,7 @@ import Testing
     }
 
     @Test func theFormStartsFromTheSavedSettings() {
-        let name = "copyfilelist-tests-\(UUID().uuidString)"
+        let name = temporarySettingsName()
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         var settings = JobSettings()
@@ -85,14 +85,14 @@ import Testing
         let model = AppModel(store: SettingsStore(defaults: defaults)) { _ in
             RunHandle(events: AsyncThrowingStream { $0.finish() }, cancel: {})
         }
-        #expect(model.form.destinations == [pulls])
+        #expect(model.form.destinations.map(\.path) == [pulls.path])
         #expect(!model.form.firstMatchOnly)
     }
 
     // MARK: Which list is shown
 
     @Test func theLogIsShownWhileARunIsGoingOn() {
-        let name = "copyfilelist-tests-\(UUID().uuidString)"
+        let name = temporarySettingsName()
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let (stream, continuation) = AsyncThrowingStream<RunEvent, any Error>.makeStream()
@@ -143,7 +143,7 @@ import Testing
     }
 
     @Test func aListChosenDuringTheRunIsLeftAlone() async {
-        let name = "copyfilelist-tests-\(UUID().uuidString)"
+        let name = temporarySettingsName()
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let (stream, continuation) = AsyncThrowingStream<RunEvent, any Error>.makeStream()
@@ -172,6 +172,55 @@ import Testing
         #expect(model.count(in: .skipped) == 0)
         #expect(model.count(in: .failed) == 0)
         #expect(model.count(in: .log) == nil)
+    }
+
+    /// The app after a run with this summary, or after one that could not be carried out.
+    private func after(_ kind: RunKind = .copy, summary: RunSummary?, events: [RunEvent] = []) async -> AppModel {
+        let model = AppModel(store: SettingsStore(defaults: UserDefaults(suiteName: temporarySettingsName())!)) { _ in
+            let (stream, continuation) = AsyncThrowingStream<RunEvent, any Error>.makeStream()
+            events.forEach { continuation.yield($0) }
+            if let summary { continuation.yield(.finished(summary)) }
+            continuation.finish()
+            return RunHandle(events: stream, cancel: {})
+        }
+        model.form.sources = [URL(fileURLWithPath: "/cards")]
+        model.form.destinations = [URL(fileURLWithPath: "/pulls")]
+        model.form.logFile = "/pull.log"
+        model.form.usesTypedNames = true
+        model.form.typedNames = "A001"
+        #expect(model.emptyNote(in: .missing) == nil)
+        await model.start(kind)?.value
+        return model
+    }
+
+    @Test func anEmptyMissingListOnlySaysEveryNameWasFoundWhenThatIsSo() async {
+        var summary = RunSummary()
+        summary.namesProcessed = 2
+        #expect(await after(summary: summary).emptyNote(in: .missing) == "Every name was found.")
+
+        summary.cancelled = true
+        #expect(await after(summary: summary).emptyNote(in: .missing) == "The run was stopped before it finished.")
+        summary.cancelled = false
+        summary.scanOnly = true
+        #expect(await after(.scanOnly, summary: summary).emptyNote(in: .missing) == "No names were searched for.")
+        #expect(await after(summary: RunSummary()).emptyNote(in: .missing) == "No names were searched for.")
+        for tab in [ResultsTab.copied, .missing, .skipped, .failed] {
+            #expect(await after(summary: nil).emptyNote(in: tab) == "The run could not be carried out.")
+        }
+    }
+
+    @Test func aDryRunDoesNotClaimToHaveCopied() async {
+        var summary = RunSummary()
+        summary.namesProcessed = 1
+        let file = URL(fileURLWithPath: "/cards/A001.mov"), copy = URL(fileURLWithPath: "/pulls/A001.mov")
+        let dry = await after(.dryRun, summary: summary, events: [.copied(source: file, destination: copy)])
+        #expect(dry.title(of: .copied) == "Would Copy 1")
+        #expect(await after(.dryRun, summary: summary).emptyNote(in: .copied) == "Nothing would be copied.")
+
+        let real = await after(summary: summary, events: [.copied(source: file, destination: copy)])
+        #expect(real.title(of: .copied) == "Copied 1")
+        #expect(real.title(of: .failed) == "Failed")
+        #expect(await after(summary: summary).emptyNote(in: .copied) == "Nothing was copied.")
     }
 
     @Test func theMissingNamesCanBeTakenAsText() async {
@@ -216,7 +265,7 @@ import Testing
     }
 
     @Test func theBoxesSetAreKeptOnlyWhenTheWindowIsClosedWithOK() throws {
-        let name = "copyfilelist-tests-\(UUID().uuidString)"
+        let name = temporarySettingsName()
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let model = AppModel(store: SettingsStore(defaults: defaults), openVideo: { _ in FakeBoxesVideo() }) { _ in

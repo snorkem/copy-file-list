@@ -28,7 +28,8 @@ public struct FileIndex: Sendable {
     /// Every file found, in walk order: the sources in turn, and inside a source each folder's files
     /// in name order followed by its subfolders in name order, each subfolder in full before the next.
     ///
-    /// Name order is by character code, so capitals and digits come before small letters. The Python
+    /// Name order is by character code, so capitals and digits come before small letters, except
+    /// that the `._` files some drives keep beside the real ones come last. The Python
     /// tool takes files in whatever order the disk lists them, so "the first match" there can change
     /// from one disk to another. Here it cannot.
     ///
@@ -38,6 +39,9 @@ public struct FileIndex: Sendable {
     /// How many different folders were walked, the sources themselves included.
     public let directoriesSearched: Int
 
+    /// How many folders could not be searched, in full or in part. Each was reported in the log.
+    public let foldersNotSearched: Int
+
     /// For each source, whether it was a folder that could be searched.
     let sourceWasSearched: [Bool]
 
@@ -45,8 +49,8 @@ public struct FileIndex: Sendable {
     ///
     /// Hidden files and folders are included. A link to a folder is not followed, and a link to a
     /// file is listed as a file, as Python's `os.walk` treats them. A folder that cannot be read is
-    /// passed over silently. A source that is not a readable folder is skipped with a line in the
-    /// debug log.
+    /// passed over, and so is a source that is not there or has gone by the time it is walked. Each
+    /// is reported, so that names in it are not simply taken for missing.
     ///
     /// The walk stops early if the task it runs in is cancelled, leaving the index incomplete, so a
     /// caller that can be cancelled should check for that before using it.
@@ -55,35 +59,49 @@ public struct FileIndex: Sendable {
     ///   - sources: The folders to search, in the order they are tried.
     ///   - excluding: Folders to leave out along with everything under them: the destinations, so
     ///     that files copied earlier are not found again as sources. One that does not exist yet is
-    ///     ignored.
-    ///   - log: Where skipped sources are reported.
+    ///     ignored. A source that lies inside one of them is searched, since it was asked for.
+    ///   - log: Where folders that could not be searched are reported.
     public init(sources: [URL], excluding: [URL] = [], log: any RunLogging = NoLog()) {
         let excluded = Set(excluding.compactMap { FolderIdentity(path: $0.absoluteURL.path) })
         var entries: [Entry] = []
         var walked: Set<FolderIdentity> = []
         var searched: [Bool] = []
+        var notSearched = 0
+        func report(_ problem: String) {
+            notSearched += 1
+            log.log("Warning: \(problem)")
+        }
 
         for (sourceIndex, source) in sources.enumerated() {
             let path = source.absoluteURL.path
-            if Task.isCancelled {
-                // Stopping is not a fault of the sources not reached, so nothing is said of them
+            // Stopping is not a fault of the sources not reached, so nothing is said of them
+            guard !Task.isCancelled else {
                 searched.append(false)
-            } else if FolderIdentity(path: path) == nil {
-                log.debug("Source directory does not exist: \(path)")
+                continue
+            }
+            guard let identity = FolderIdentity(path: path) else {
+                report("Source directory does not exist: \(path)")
                 searched.append(false)
-            } else if access(path, R_OK) != 0 {
-                log.debug("Source directory is not readable: \(path)")
+                continue
+            }
+            guard !excluded.contains(identity) else {
+                report("Source directory is also a destination and is not searched: \(path)")
                 searched.append(false)
-            } else if Self.isInside(excluded, path: path) {
-                log.debug("Source directory is inside a destination and is not searched: \(path)")
-                searched.append(false)
-            } else if Self.walk(path, sourceIndex: sourceIndex, excluded: excluded, walked: &walked, entries: &entries) {
-                searched.append(true)
+                continue
+            }
+            let walk = Self.walk(path, sourceIndex: sourceIndex, excluded: excluded, walked: &walked, entries: &entries)
+            searched.append(walk.openedTop)
+            if !walk.openedTop {
+                // A walk stopped before it began is not a folder that could not be read
+                if !Task.isCancelled { report("Source directory is not readable: \(path)") }
+            } else if !walk.unreadable.isEmpty, FolderIdentity(path: path) != identity {
+                // The drive was pulled out. One line says it better than one for every folder on it
+                report("Source directory went away while it was being searched: \(path)")
             } else {
-                // The checks above passed but macOS still refused, as it does for a folder the app
-                // has not been given permission for. A walk stopped before it began is not that.
-                if !Task.isCancelled { log.debug("Source directory is not readable: \(path)") }
-                searched.append(false)
+                for folder in walk.unreadable {
+                    let line = "Folder could not be read and was not searched: \(folder)"
+                    if Self.isKeptBySystem(folder) { log.debug(line) } else { report(line) }
+                }
             }
         }
 
@@ -91,6 +109,7 @@ public struct FileIndex: Sendable {
         self.entries = entries
         self.directoriesSearched = walked.count
         self.sourceWasSearched = searched
+        self.foldersNotSearched = notSearched
     }
 
     // MARK: Walking
@@ -122,17 +141,25 @@ public struct FileIndex: Sendable {
 
     /// Walks one source from the top down, adding its files to `entries`.
     ///
-    /// - Returns: `false` when the source folder itself could not be opened.
-    private static func walk(_ top: String, sourceIndex: Int, excluded: Set<FolderIdentity>,
-                             walked: inout Set<FolderIdentity>, entries: inout [Entry]) -> Bool {
+    /// - Returns: Whether the source folder itself could be opened, and the folders under it that could not be read.
+    private static func walk(_ top: String, sourceIndex: Int, excluded: Set<FolderIdentity>, walked: inout Set<FolderIdentity>,
+                             entries: inout [Entry]) -> (openedTop: Bool, unreadable: [String]) {
         // A stack rather than recursion, so that a very deep tree cannot run out of stack space.
         // The folder to walk next is the last one.
         var pending = [top]
         var isTop = true
         var openedTop = false
+        var unreadable: [String] = []
         while let folder = pending.popLast(), !Task.isCancelled {
             defer { isTop = false }
-            guard let listing = list(folder, excluded: excluded) else { continue }
+            let listing: Listing
+            switch list(folder, excluded: excluded) {
+            case .read(let read): listing = read
+            case .leftOut: continue
+            case .unreadable:
+                if !isTop { unreadable.append(folder) }
+                continue
+            }
             if isTop { openedTop = true }
             walked.insert(listing.identity)
 
@@ -148,25 +175,33 @@ public struct FileIndex: Sendable {
                 pending.append(join(folder, name))
             }
         }
-        return openedTop
+        return (openedTop, unreadable)
     }
 
-    /// Lists a folder as Python's `os.walk` does. `nil` when it cannot be read, or is to be left out.
-    private static func list(_ folder: String, excluded: Set<FolderIdentity>) -> Listing? {
-        guard let stream = opendir(folder) else { return nil }
+    /// What came of listing a folder.
+    private enum ListResult {
+        case read(Listing)
+        /// The folder is one of those not to be searched.
+        case leftOut
+        case unreadable
+    }
+
+    /// Lists a folder as Python's `os.walk` does.
+    private static func list(_ folder: String, excluded: Set<FolderIdentity>) -> ListResult {
+        guard let stream = opendir(folder) else { return .unreadable }
         defer { closedir(stream) }
         var info = stat()
-        guard fstat(dirfd(stream), &info) == 0 else { return nil }
+        guard fstat(dirfd(stream), &info) == 0 else { return .unreadable }
         var listing = Listing(identity: FolderIdentity(device: info.st_dev, inode: info.st_ino))
         // A destination and everything in it is left out. Compared as folders and not as paths, so
         // a destination written through a link or in different case is still recognised.
-        if excluded.contains(listing.identity) { return nil }
+        if excluded.contains(listing.identity) { return .leftOut }
 
         while true {
             errno = 0
             guard let entry = readdir(stream) else {
                 // Like os.walk, give up on a folder whose listing fails part of the way through
-                if errno != 0 { return nil }
+                if errno != 0 { return .unreadable }
                 break
             }
             let name = withUnsafeBytes(of: &entry.pointee.d_name) { bytes in
@@ -197,25 +232,24 @@ public struct FileIndex: Sendable {
                 listing.files.append(name)
             }
         }
-        listing.files.sort()
+        // A drive that cannot hold extended attributes keeps those of `clip.mov` in `._clip.mov`.
+        // Put last, such a file is never the first match in place of the clip it belongs to
+        listing.files.sort { first, second in
+            let areMetadata = (first.hasPrefix("._"), second.hasPrefix("._"))
+            return areMetadata.0 == areMetadata.1 ? first < second : areMetadata.1
+        }
         listing.folders.sort()
-        return listing
+        return .read(listing)
     }
 
     private static func join(_ folder: String, _ name: String) -> String {
         folder.hasSuffix("/") ? folder + name : folder + "/" + name
     }
 
-    /// Whether a folder is one of the excluded folders or lies under one.
-    private static func isInside(_ excluded: Set<FolderIdentity>, path: String) -> Bool {
-        guard !excluded.isEmpty, let resolved = realpath(path, nil) else { return false }
-        defer { free(resolved) }
-        var current = String(cString: resolved)
-        while true {
-            if let identity = FolderIdentity(path: current), excluded.contains(identity) { return true }
-            let parent = (current as NSString).deletingLastPathComponent
-            if parent == current || parent.isEmpty { return false }
-            current = parent
-        }
+    /// Whether a folder is one that macOS, Windows or a server keeps for itself. Nearly every drive
+    /// has some that only the system may open, and no footage is in them.
+    private static func isKeptBySystem(_ folder: String) -> Bool {
+        let name = (folder as NSString).lastPathComponent
+        return name.hasPrefix(".") || ["System Volume Information", "$RECYCLE.BIN", "lost+found", "Network Trash Folder"].contains(name)
     }
 }

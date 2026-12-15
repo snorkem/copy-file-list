@@ -3,6 +3,34 @@ import CoreVideo
 import Foundation
 import Vision
 
+/// The text recognition that comes with macOS could not read a picture.
+public struct TextRecognitionError: LocalizedError, Equatable, Sendable {
+    /// What macOS says about it, which is often nothing useful.
+    let reason: String
+    /// The Intel half of the app is running on an Apple silicon Mac. The accurate recogniser fails
+    /// there for every program. The fast one works, but reads underscores as spaces.
+    let isUnderRosetta: Bool
+
+    init(reason: String, isUnderRosetta: Bool = Self.runsUnderRosetta) {
+        self.reason = reason
+        self.isUnderRosetta = isUnderRosetta
+    }
+
+    public var errorDescription: String? {
+        isUnderRosetta
+            ? "Text cannot be read while the app runs with Rosetta.\n"
+                + "In the Finder, turn off \"Open using Rosetta\" in the app's Get Info window."
+            : "macOS's text recognition could not read the picture: \(reason)"
+    }
+
+    private static let runsUnderRosetta: Bool = {
+        var isTranslated: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        // An Intel Mac does not know the question, and leaves the answer at 0
+        return sysctlbyname("sysctl.proc_translated", &isTranslated, &size, nil, 0) == 0 && isTranslated == 1
+    }()
+}
+
 /// Reads text with the text recognition that comes with macOS. It stands in for the Python
 /// tool's RapidOCR engine.
 ///
@@ -93,23 +121,28 @@ public struct VisionTextReader: TextReader {
             guard grey != nil else { return [] }
         }
 
-        let found = try Self.attempting(Self.attempts) { () throws -> [VNRecognizedTextObservation] in
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = false
-            request.recognitionLanguages = ["en-US"]
+        let found: [VNRecognizedTextObservation]
+        do {
+            found = try Self.attempting(Self.attempts) { () throws -> [VNRecognizedTextObservation] in
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = false
+                request.recognitionLanguages = ["en-US"]
 
-            let handler: VNImageRequestHandler
-            if let frame {
-                request.regionOfInterest = part
-                handler = VNImageRequestHandler(cvPixelBuffer: frame, options: [:])
-            } else if let grey {
-                handler = VNImageRequestHandler(cgImage: grey, options: [:])
-            } else {
-                return []
+                let handler: VNImageRequestHandler
+                if let frame {
+                    request.regionOfInterest = part
+                    handler = VNImageRequestHandler(cvPixelBuffer: frame, options: [:])
+                } else if let grey {
+                    handler = VNImageRequestHandler(cgImage: grey, options: [:])
+                } else {
+                    return []
+                }
+                try Self.oneAtATime.withLock { try handler.perform([request]) }
+                return request.results ?? []
             }
-            try Self.oneAtATime.withLock { try handler.perform([request]) }
-            return request.results ?? []
+        } catch {
+            throw TextRecognitionError(reason: error.localizedDescription)
         }
 
         let width = Double(image.width), height = Double(image.height)

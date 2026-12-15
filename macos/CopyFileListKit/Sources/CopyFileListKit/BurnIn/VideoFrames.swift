@@ -47,6 +47,9 @@ private enum ProVideoFormats {
 /// green and blue: the conversion was measured to take several times as long as the decoding.
 /// See `layout(forCodec:)`.
 ///
+/// A video whose file says to show it turned, as a phone held upright records it, gives its frames
+/// the way they are shown, as the Python tool's does.
+///
 /// Frames are numbered from 0 in the order they are shown. The frame count is worked out from the
 /// length of the video and its frame rate, so for a video whose frames are not evenly spaced it
 /// can be a little out until the frames have been read; a scan counts the frames it reads.
@@ -66,6 +69,8 @@ public final class VideoFrames: FrameSource, @unchecked Sendable {
     let layout: OSType
     /// When the first frame is shown, on the video's own clock.
     private let start: CMTime
+    /// Turns the frames upright, when they lie on their side in the file.
+    private let turn: FrameTurn?
 
     /// Opens a video file.
     ///
@@ -74,11 +79,12 @@ public final class VideoFrames: FrameSource, @unchecked Sendable {
         _ = ProVideoFormats.asked
         let asset = AVURLAsset(url: url)
         let track: AVAssetTrack?
-        let size: CGSize, rate: Float, range: CMTimeRange, formats: [CMFormatDescription]
+        let size: CGSize, rate: Float, range: CMTimeRange, formats: [CMFormatDescription], transform: CGAffineTransform
         do {
             track = try await asset.loadTracks(withMediaType: .video).first
             guard let track else { throw VideoError.noPicture(path: url.path) }
-            (size, rate, range, formats) = try await track.load(.naturalSize, .nominalFrameRate, .timeRange, .formatDescriptions)
+            (size, rate, range, formats, transform) = try await track.load(.naturalSize, .nominalFrameRate, .timeRange, .formatDescriptions,
+                                                                           .preferredTransform)
         } catch let error as VideoError {
             throw error
         } catch {
@@ -88,7 +94,10 @@ public final class VideoFrames: FrameSource, @unchecked Sendable {
 
         let seconds = range.duration.seconds
         let count = seconds.isFinite && rate > 0 ? Int((seconds * Double(rate)).rounded()) : 0
-        let video = VideoFrames(url: url, asset: asset, track: track, layout: layout(forCodec: formats.first?.mediaSubType.rawValue),
+        let turn = FrameTurn(transform)
+        // Turned frames are asked for in the one layout that every turn was tried in
+        let layout = turn == nil ? layout(forCodec: formats.first?.mediaSubType.rawValue) : kCVPixelFormatType_32BGRA
+        let video = VideoFrames(url: url, asset: asset, track: track, layout: layout, turn: turn,
                                 frameRate: Double(rate), frameCount: max(0, count),
                                 width: Int(size.width.rounded()), height: Int(size.height.rounded()),
                                 start: range.start.isNumeric ? range.start : .zero)
@@ -97,7 +106,7 @@ public final class VideoFrames: FrameSource, @unchecked Sendable {
         // gives the size the frames really come out at.
         guard let decoded = try await onOwnThread({ _ in try video.sizeOfFirstFrame() }),
               decoded.width != video.width || decoded.height != video.height else { return video }
-        return VideoFrames(url: url, asset: asset, track: track, layout: video.layout, frameRate: video.frameRate,
+        return VideoFrames(url: url, asset: asset, track: track, layout: video.layout, turn: turn, frameRate: video.frameRate,
                            frameCount: video.frameCount, width: decoded.width, height: decoded.height, start: video.start)
     }
 
@@ -134,7 +143,7 @@ public final class VideoFrames: FrameSource, @unchecked Sendable {
         do {
             let (reader, output) = try Self.reader(of: asset, track: track, layout: layout, from: nil, path: url.path)
             defer { reader.cancelReading() }
-            if let frame = Self.nextFrame(from: output) {
+            if let frame = try nextFrame(from: output) {
                 return (CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame))
             }
             if reader.status == .failed {
@@ -146,12 +155,13 @@ public final class VideoFrames: FrameSource, @unchecked Sendable {
         }
     }
 
-    private init(url: URL, asset: AVURLAsset, track: AVAssetTrack, layout: OSType, frameRate: Double, frameCount: Int,
+    private init(url: URL, asset: AVURLAsset, track: AVAssetTrack, layout: OSType, turn: FrameTurn?, frameRate: Double, frameCount: Int,
                  width: Int, height: Int, start: CMTime) {
         self.url = url
         self.asset = asset
         self.track = track
         self.layout = layout
+        self.turn = turn
         self.frameRate = frameRate
         self.frameCount = frameCount
         self.width = width
@@ -168,7 +178,7 @@ public final class VideoFrames: FrameSource, @unchecked Sendable {
             // Decoded frames are handed over through the autorelease pool; emptying it for each
             // frame keeps a long video from filling memory.
             let goOn = try autoreleasepool { () -> Bool in
-                guard let frame = Self.nextFrame(from: output) else { return false }
+                guard let frame = try nextFrame(from: output) else { return false }
                 return try body(index, FrameImage(decoded: frame))
             }
             if !goOn { break }
@@ -186,7 +196,7 @@ public final class VideoFrames: FrameSource, @unchecked Sendable {
         let time = start + CMTime(seconds: seconds, preferredTimescale: 60_000)
         let (reader, output) = try Self.reader(of: asset, track: track, layout: layout, from: time, path: url.path)
         defer { reader.cancelReading() }
-        return autoreleasepool { Self.nextFrame(from: output).map { FrameImage(decoded: $0) } }
+        return try autoreleasepool { try nextFrame(from: output).map { FrameImage(decoded: $0) } }
     }
 
     /// Starts decoding the video, from the start or from a time on the video's clock.
@@ -214,12 +224,53 @@ public final class VideoFrames: FrameSource, @unchecked Sendable {
         return (reader, output)
     }
 
-    /// The next decoded frame, or `nil` at the end of the video or when reading fails.
-    private static func nextFrame(from output: AVAssetReaderTrackOutput) -> CVPixelBuffer? {
+    /// The next decoded frame, upright, or `nil` at the end of the video or when reading fails.
+    private func nextFrame(from output: AVAssetReaderTrackOutput) throws -> CVPixelBuffer? {
         while let sample = output.copyNextSampleBuffer() {
             // A sample can come without a picture (a marker in the stream); skip it
-            if let frame = CMSampleBufferGetImageBuffer(sample) { return frame }
+            guard let frame = CMSampleBufferGetImageBuffer(sample) else { continue }
+            guard let turn else { return frame }
+            guard let turned = turn.apply(to: frame) else {
+                throw VideoError.cannotRead(path: url.path, reason: "The picture could not be turned upright.")
+            }
+            return turned
         }
         return nil
+    }
+}
+
+/// A quarter, half or three-quarter turn of a video's frames.
+private final class FrameTurn: @unchecked Sendable {
+    private let session: VTPixelRotationSession
+    private let swapsSides: Bool
+    // The session turns one frame at a time
+    private let lock = NSLock()
+
+    /// The turn a video's file asks for, or `nil` when it asks for none.
+    init?(_ transform: CGAffineTransform) {
+        let quarters = Int((atan2(transform.b, transform.a) / (.pi / 2)).rounded())
+        let rotation: CFString
+        switch (quarters + 4) % 4 {
+        case 1: rotation = kVTRotation_CW90
+        case 2: rotation = kVTRotation_180
+        case 3: rotation = kVTRotation_CCW90
+        default: return nil
+        }
+        var made: VTPixelRotationSession?
+        guard VTPixelRotationSessionCreate(nil, &made) == noErr, let made,
+              VTSessionSetProperty(made, key: kVTPixelRotationPropertyKey_Rotation, value: rotation) == noErr else { return nil }
+        session = made
+        swapsSides = quarters % 2 != 0
+    }
+
+    /// The frame turned, or `nil` when it could not be.
+    func apply(to frame: CVPixelBuffer) -> CVPixelBuffer? {
+        let (width, height) = (CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame))
+        var made: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+        CVPixelBufferCreate(nil, swapsSides ? height : width, swapsSides ? width : height,
+                            CVPixelBufferGetPixelFormatType(frame), attributes, &made)
+        guard let turned = made else { return nil }
+        return lock.withLock { VTPixelRotationSessionRotateImage(session, frame, turned) } == noErr ? turned : nil
     }
 }

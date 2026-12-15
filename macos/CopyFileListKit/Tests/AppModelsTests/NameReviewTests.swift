@@ -93,4 +93,95 @@ import Testing
     @Test func oneNameIsCountedAsOne() {
         #expect(NameReview(report: [Self.report[0]], videoName: "reference.mov").heading == "1 name was read from reference.mov")
     }
+
+    // MARK: Changes
+
+    private static let read = [
+        ["Name": "A001_C002.mov", "Status": "accepted"], ["Name": "230915_TO1.WAV", "Status": "accepted"],
+        ["Name": "slate.mov", "Status": "accepted"], ["Name": "MIX_v3.wav", "Status": "merged into MIX_V3.wav"],
+    ]
+
+    @Test func knowsWhetherAnythingWasChanged() {
+        func changed(_ change: (NameReview) -> Void) -> Bool {
+            let review = NameReview(report: Self.read, videoName: "ref.mov")
+            change(review)
+            return review.hasChanges
+        }
+        #expect(!changed { _ in })
+        #expect(changed { $0.rows[1].name = "230915_T01.WAV" })
+        #expect(changed { $0.rows[3].isTicked = true })
+        #expect(changed { $0.remove([$0.rows[2].id]) })
+        #expect(changed { $0.addName(); $0.rows[4].name = "B001.mov" })
+        // An added row that was left empty is nothing to lose
+        #expect(!changed { $0.addName() })
+        #expect(!changed { $0.rows[0].isTicked = false; $0.rows[0].isTicked = true })
+    }
+
+    @Test func changesMadeInTheLastReviewAreCarriedOver() {
+        // A dry run and then the copy read the video twice, and the names are corrected only once
+        let first = NameReview(report: Self.read, videoName: "ref.mov")
+        first.rows[1].name = "230915_T01.WAV"
+        first.rows[3].isTicked = true
+        first.remove([first.rows[2].id])
+        first.addName()
+        first.rows[first.rows.count - 1].name = "B001_C001.mov"
+        first.addName()
+
+        // The second reading has one name more, and gives them in another order
+        let again = [["Name": "new.mov", "Status": "accepted"]] + Self.read.reversed()
+        let second = NameReview(report: again, videoName: "ref.mov", continuing: first)
+
+        #expect(second.names.sorted() == ["230915_T01.WAV", "A001_C002.mov", "B001_C001.mov", "MIX_v3.wav", "new.mov"])
+        #expect(second.carriesChangesOver)
+        // What was taken off the list is shown, unticked, and not left out without a word
+        let removed = second.rows.first { $0.name == "slate.mov" }
+        #expect(removed?.isTicked == false)
+        #expect(removed?.note == "removed last time")
+        #expect(second.rows.count == 6)
+        // Nothing is lost by cancelling this one
+        #expect(!second.hasChanges)
+
+        // And once more, for the copy after a second dry run
+        let third = NameReview(report: again, videoName: "ref.mov", continuing: second)
+        #expect(third.names == second.names)
+    }
+
+    @Test func aReviewThatChangedNothingHasNothingToCarryOver() {
+        let first = NameReview(report: Self.read, videoName: "ref.mov")
+        let second = NameReview(report: Self.read, videoName: "ref.mov", continuing: first)
+        #expect(!second.carriesChangesOver)
+        #expect(second.names == first.names)
+    }
+
+    // MARK: Correcting a name
+
+    @Test func anEditCanBeTakenBack() {
+        let review = NameReview(report: Self.read, videoName: "ref.mov")
+        review.beginEdit(of: review.rows[1].id)
+        review.rows[1].name = "23"
+        review.cancelEdit()
+        #expect(review.rows[1].name == "230915_TO1.WAV")
+
+        // One that was finished stays, and there is nothing left to take back
+        review.beginEdit(of: review.rows[1].id)
+        review.rows[1].name = "230915_T01.WAV"
+        review.endEdit()
+        review.cancelEdit()
+        #expect(review.rows[1].name == "230915_T01.WAV")
+
+        // Going straight from one name to the next finishes the first
+        review.beginEdit(of: review.rows[0].id)
+        review.rows[0].name = "A001_C003.mov"
+        review.beginEdit(of: review.rows[2].id)
+        review.rows[2].name = "x"
+        review.cancelEdit()
+        #expect(review.rows[0].name == "A001_C003.mov")
+        #expect(review.rows[2].name == "slate.mov")
+
+        // A name that was taken off the list in the middle of it is not brought back
+        review.beginEdit(of: review.rows[0].id)
+        review.remove([review.rows[0].id])
+        review.cancelEdit()
+        #expect(review.rows.count == 3)
+    }
 }

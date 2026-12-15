@@ -10,6 +10,7 @@ import AppKit
 /// - `click 100,200` and `drag 100,200 300,240` work in points from the window's top left corner.
 /// - `size` prints the window's size and whether it can be resized, and `size 900,700` sets it.
 /// - `type some text` types, and `key return`, `key escape` and `key delete` press a key.
+/// - `close` does what Command-W does.
 /// - `shot /path/name.png` saves a picture of the window. `quit` ends the app.
 enum Script {
     static func runIfRequested() {
@@ -71,6 +72,13 @@ enum Script {
             case "delete": key("\u{7F}", code: 51, in: window)
             default: report("unknown key \(argument)")
             }
+        case "close":
+            let menus = NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
+            let item = menus.flatMap(\.items).first { $0.action == #selector(NSWindow.performClose(_:)) }
+            item?.menu?.update()
+            report("Close is \(item.map { $0.isEnabled ? "on" : "off" } ?? "not in the menus")")
+            window.performClose(nil)
+            report("the window is \(window.isVisible ? "open" : "closed")")
         case "shot":
             Snapshot.save(window, to: argument)
         case "quit":

@@ -212,6 +212,23 @@ struct VisionTextReaderTests {
         #expect(attempts == 3)
     }
 
+    @Test func aFailedReadUnderRosettaSaysHowToGetOutOfIt() {
+        // Apple's text recognition does not run in an Intel program on an Apple silicon Mac, and
+        // its own error says only "The operation couldn't be completed"
+        let error = TextRecognitionError(reason: "The operation couldn’t be completed.", isUnderRosetta: true)
+
+        #expect(error.localizedDescription == """
+            Text cannot be read while the app runs with Rosetta.
+            In the Finder, turn off "Open using Rosetta" in the app's Get Info window.
+            """)
+    }
+
+    @Test func aFailedReadElsewhereSaysWhatFailedAndWhy() {
+        let error = TextRecognitionError(reason: "Out of memory.", isUnderRosetta: false)
+
+        #expect(error.localizedDescription == "macOS's text recognition could not read the picture: Out of memory.")
+    }
+
     @Test func anEmptyImageReadsAsNothing() async throws {
         let empty = FrameImage(width: 0, height: 0, luma: [])
 

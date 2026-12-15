@@ -1,3 +1,5 @@
+import Foundation
+
 /// What a burn-in scan needs from a video. It mirrors the Python tool's `VideoReader`.
 public protocol FrameSource {
     /// Frames a second, or 0 when the video does not say.
@@ -48,7 +50,10 @@ extension FrameSource {
         let count = min(count, frameCount)
         for sample in 0..<max(0, count) {
             let index = Int((Double(sample) + 0.5) * Double(frameCount) / Double(count))
-            if let image = try frame(at: index), try !body(index, image) { return }
+            // Emptying the pool after each frame keeps what macOS made while reading its text from
+            // piling up until the last one
+            let goOn = try autoreleasepool { try frame(at: index).map { try body(index, $0) } ?? true }
+            if !goOn { return }
         }
     }
 

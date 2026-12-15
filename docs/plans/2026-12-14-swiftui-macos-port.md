@@ -662,4 +662,20 @@ M6, `BurnIn/`: `Box` (with `Box.maxCount = 12`, parsing, formatting, validation)
   editing, a scan reviewed and copied on the Python test video, and the slider on a 25-minute HD clip.
   Debug builds can press, drag and type in their own windows (`-script`). Not tried: macOS 14 itself;
   its way of sizing the two windows was only forced on macOS 27.
-- [ ] M10 Finish
+- [x] M10 Finish (2026-12-15): app icon, `macos/README.md`, a section in the main README, and the release
+  build: Apple silicon and Intel, macOS 14.0 or later, signed for this Mac only. 824 engine tests and 161
+  model tests pass. Compared with the Python tool on 21 larger runs of up to 1,031 files: the same files,
+  contents and missing names. The second review pass led to these fixes, each with a test:
+  - Search: a source inside a destination is searched, a folder that cannot be read is reported and counted,
+    and `._` files are never picked over the clip they belong to.
+  - Copy: a copy that arrives incomplete is an error, and cancelling also stops a check or a comparison.
+  - Log: lines that could not be written are kept and written when possible, and a run does not start if its
+    log would overwrite a file it reads.
+  - App: corrections in the review are kept for the next run of the same video, cancelling it asks first when
+    something was changed, and Escape puts back the name being edited. A run with nothing to look for is not
+    shown as a success. Typing no longer turns `--` and quotes into other characters. Folders on a slow drive
+    do not hold up the window.
+  - Video: one that is stored turned is read upright.
+
+  Not tried: a real Intel Mac, and macOS 14 itself. Under Rosetta everything works but reading burn-ins,
+  which macOS does not offer there; the app says so.

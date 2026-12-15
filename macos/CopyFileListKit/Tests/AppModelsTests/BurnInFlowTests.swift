@@ -13,6 +13,8 @@ import Testing
     private let model: AppModel
     private let started = OSAllocatedUnfairLock(initialState: [RunOptions]())
 
+    private let namesRead = OSAllocatedUnfairLock(initialState: 3)
+
     private static let report = """
         Name,Box,First Seen,First Frame,Frames Seen,Reads,Confidence,Status
         A001_C002.mov,1,00:00:00:00,0,48,6,1.00,accepted
@@ -24,8 +26,8 @@ import Testing
     init() throws {
         root = URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath()
             .appendingPathComponent("copyfilelist-flow-tests-\(UUID().uuidString)", isDirectory: true)
-        defaultsName = "copyfilelist-tests-\(UUID().uuidString)"
-        let started = started
+        defaultsName = temporarySettingsName()
+        let started = started, namesRead = namesRead
         model = AppModel(store: SettingsStore(defaults: UserDefaults(suiteName: defaultsName)!), starter: { options in
             started.withLock { $0.append(options) }
             guard case .burnInVideo(_, _, scanOnly: true) = options.input else {
@@ -36,7 +38,7 @@ import Testing
             continuation.yield(.log("scanned", console: true))
             var summary = RunSummary()
             summary.scanOnly = true
-            summary.namesProcessed = 3
+            summary.namesProcessed = namesRead.withLock { $0 }
             continuation.yield(.finished(summary))
             continuation.finish()
             return RunHandle(events: events, cancel: {})
@@ -133,6 +135,32 @@ import Testing
         #expect(model.monitor.statusText.hasPrefix("Dry run done. 3 files would be copied"))
         #expect(files(in: "dest").isEmpty)
         #expect(model.lastLogFile == nil)
+    }
+
+    @Test func theCopyAfterADryRunKeepsTheCorrections() async throws {
+        await model.start(.dryRun)?.value
+        try #require(review).rows[0].name = "corrected.mov"
+        await model.endReview(searching: true)?.value
+
+        await model.start(.copy)?.value
+        let second = try #require(review)
+        #expect(second.names.first == "corrected.mov")
+        #expect(second.carriesChangesOver)
+        model.endReview(searching: false)
+
+        // The names of another video are another matter
+        try write("other.mov", "not really a video")
+        model.form.videoPath = url("other.mov").path
+        await model.start(.copy)?.value
+        #expect(try #require(review).names.first == "A001_C002.mov")
+    }
+
+    @Test func aScanThatReadNothingIsStillReviewedSoNamesCanBeAdded() async throws {
+        namesRead.withLock { $0 = 0 }
+        try write("logs/pull.log.burnin.csv", Self.report.components(separatedBy: "\n")[0] + "\n")
+        await model.start(.copy)?.value
+        #expect(try #require(review).heading == "No names were read from reference.mov")
+        #expect(model.monitor.state == .reviewing)
     }
 
     @Test func withoutReviewTheVideoIsReadAndCopiedInOneRun() {

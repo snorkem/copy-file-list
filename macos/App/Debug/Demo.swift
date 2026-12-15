@@ -80,7 +80,7 @@ enum Demo: String {
     func play(on model: AppModel) {
         switch self {
         case .empty, .ready, .burnin: break
-        case .running, .missing, .failed, .real: model.start(.copy)
+        case .running, .missing, .failed, .real: model.start(isDryRun ? .dryRun : .copy)
         case .boxes: model.setBoxes()
         case .realburnin:
             switch UserDefaults.standard.string(forKey: "run") {
@@ -155,6 +155,8 @@ enum Demo: String {
         form.verify = true
     }
 
+    private var isDryRun: Bool { UserDefaults.standard.string(forKey: "run") == "dry" }
+
     private var starter: RunStarter {
         let events = scriptedEvents
         let endsRun = self != .running
@@ -209,6 +211,7 @@ enum Demo: String {
                                       message: "The file could not be read: Input/output error"))
             }
             var summary = RunSummary()
+            summary.namesProcessed = 120
             summary.filesCopied = 114
             summary.bytesCopied = 96_400_000_000
             summary.namesMissing = 4
@@ -217,6 +220,8 @@ enum Demo: String {
             events.append(.finished(summary))
         default:
             var summary = RunSummary()
+            summary.namesProcessed = 120
+            summary.dryRun = isDryRun
             summary.filesCopied = 116
             summary.bytesCopied = 98_200_000_000
             summary.namesMissing = 4

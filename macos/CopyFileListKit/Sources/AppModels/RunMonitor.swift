@@ -27,7 +27,7 @@ nonisolated public struct NameResult: Identifiable, Sendable, Equatable {
 public final class RunMonitor {
     nonisolated public enum Outcome: Equatable, Sendable {
         case succeeded
-        /// The run ended, but files could not be copied or a destination was skipped.
+        /// The run ended, but files could not be copied, a folder was left out or there was nothing to look for.
         case finishedWithProblems
         case cancelled
         /// The run could not be carried out. The text says why.
@@ -77,6 +77,7 @@ public final class RunMonitor {
     @ObservationIgnored private let starter: RunStarter
     @ObservationIgnored private var handle: RunHandle?
     @ObservationIgnored private var phase: RunPhase?
+    @ObservationIgnored private var input: RunInput?
     @ObservationIgnored private var nextID = 0
     @ObservationIgnored private var keepAwake: (any NSObjectProtocol)?
 
@@ -97,6 +98,7 @@ public final class RunMonitor {
         clear(keepingLog: continuing)
         if !continuing { runNumber += 1 }
         self.kind = kind
+        input = options.input
         state = .running
         statusText = "Starting…"
 
@@ -166,7 +168,9 @@ public final class RunMonitor {
 
         let outcome: Outcome
         if let summary {
-            outcome = summary.cancelled ? .cancelled : summary.succeeded ? .succeeded : .finishedWithProblems
+            // With nothing to look for, nothing went wrong in the run, and it is still no success
+            let didItsWork = summary.succeeded && summary.namesProcessed > 0
+            outcome = summary.cancelled ? .cancelled : didItsWork ? .succeeded : .finishedWithProblems
         } else if isCancelling || error is CancellationError {
             outcome = .cancelled
         } else if let error {
@@ -226,6 +230,9 @@ public final class RunMonitor {
             showProgress("frame \(frame.formatted()) of \(total.formatted())", done: frame, of: total)
         case .searchProgress(let done, let total):
             showProgress("\(done.formatted()) of \(RunFormat.count(total, "name"))", done: done, of: total)
+        case .compareProgress(let file, let done, let total):
+            currentFile = file
+            showProgress("\(done.formatted()) of \(RunFormat.count(total, "file"))", done: done, of: total)
         case .copyProgress(let progress):
             showCopyProgress(progress)
         case .found:
@@ -297,10 +304,26 @@ public final class RunMonitor {
             return "Reading the burn-in"
         case .searching:
             return "Searching"
+        case .comparing(let destination, let number, let total):
+            return "Checking the files already in \(Self.place(destination, number, of: total))"
         case .copying(let destination, let number, let total):
             let action = kind == .dryRun ? "Checking what would go to" : "Copying to"
-            let position = total > 1 ? " (\(number) of \(total))" : ""
-            return "\(action) \(destination.lastPathComponent)\(position)"
+            return "\(action) \(Self.place(destination, number, of: total))"
+        }
+    }
+
+    /// A destination's name, with its number when there are several.
+    private static func place(_ destination: URL, _ number: Int, of total: Int) -> String {
+        destination.lastPathComponent + (total > 1 ? " (\(number) of \(total))" : "")
+    }
+
+    /// Why a run had nothing to look for.
+    private var nothingToLookForText: String {
+        switch input {
+        case .burnInVideo(_, let boxes, _):
+            boxes.isEmpty ? "No file names were found in the video." : "No names were read in the boxes set. Check them with Set Boxes…"
+        case .edl: "The EDL names no files."
+        default: "The list has no names in it."
         }
     }
 
@@ -313,6 +336,7 @@ public final class RunMonitor {
             let verb = summary.filesCopied == 1 ? "was" : "were"
             return "Cancelled. \(RunFormat.count(summary.filesCopied, "file")) \(verb) copied before the run was stopped."
         case .finishedWithProblems:
+            if let summary, summary.succeeded { return nothingToLookForText }
             var problems: [String] = []
             if let summary, summary.copyFailures > 0 {
                 problems.append("\(RunFormat.count(summary.copyFailures, "file")) could not be copied")
@@ -320,6 +344,9 @@ public final class RunMonitor {
             if let summary, summary.destinationsSkipped > 0 {
                 let verb = summary.destinationsSkipped == 1 ? "was" : "were"
                 problems.append("\(RunFormat.count(summary.destinationsSkipped, "destination")) \(verb) skipped")
+            }
+            if let summary, summary.foldersNotSearched > 0 {
+                problems.append("\(RunFormat.count(summary.foldersNotSearched, "folder")) could not be searched")
             }
             let tally = summary.map { " \(Self.tally($0))." } ?? ""
             return "Finished with problems: \(problems.joined(separator: ", ")).\(tally)"

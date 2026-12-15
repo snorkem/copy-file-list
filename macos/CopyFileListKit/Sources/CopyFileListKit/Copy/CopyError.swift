@@ -9,6 +9,9 @@ public enum CopyError: LocalizedError, Equatable, Sendable {
     /// The copy does not match its source.
     case verificationFailed
 
+    /// The copy ended without an error, and is not the size of its source.
+    case incomplete(arrived: Int64, of: Int64)
+
     /// The message the Python tool gives for the same failure.
     public var errorDescription: String? {
         switch self {
@@ -19,6 +22,8 @@ public enum CopyError: LocalizedError, Equatable, Sendable {
             return message
         case .verificationFailed:
             return "File verification failed"
+        case let .incomplete(arrived, size):
+            return "The copy is incomplete: \(arrived) of \(size) bytes arrived"
         }
     }
 

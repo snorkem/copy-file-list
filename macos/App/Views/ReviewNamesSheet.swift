@@ -8,6 +8,7 @@ struct ReviewNamesSheet: View {
     let end: (Bool) -> Void
 
     @State private var selection: Set<NameReview.Row.ID> = []
+    @State private var asksToDiscard = false
     @FocusState private var editing: NameReview.Row.ID?
 
     var body: some View {
@@ -19,6 +20,11 @@ struct ReviewNamesSheet: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if review.carriesChangesOver {
+                Label("Your changes from the last review of this video are filled in.", systemImage: "arrow.uturn.backward.circle")
+                    .font(.callout)
+            }
 
             ScrollViewReader { scroller in
                 table
@@ -56,7 +62,10 @@ struct ReviewNamesSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel", role: .cancel) { end(false) }
+                Button("Cancel", role: .cancel) {
+                    // Correcting a long list is work, and Escape is easily pressed once too often
+                    if review.hasChanges { asksToDiscard = true } else { end(false) }
+                }
                     .keyboardShortcut(.cancelAction)
                 // Return belongs to a name that is selected or being edited. Someone who believes
                 // they are correcting a name must not start the copy with it.
@@ -67,6 +76,15 @@ struct ReviewNamesSheet: View {
             .padding(.top, 4)
         }
         .padding(Spacing.margin)
+        .onChange(of: editing) { _, row in
+            if let row { review.beginEdit(of: row) } else { review.endEdit() }
+        }
+        .alert("Discard your changes to the names?", isPresented: $asksToDiscard) {
+            Button("Keep Reviewing", role: .cancel) {}
+            Button("Discard", role: .destructive) { end(false) }
+        } message: {
+            Text("Nothing has been copied. The names you changed in this window will be lost.")
+        }
         .resizableSheet(minimum: CGSize(width: 760, height: 420), opening: CGSize(width: 980, height: 620))
     }
 
@@ -83,6 +101,10 @@ struct ReviewNamesSheet: View {
                         .onSubmit {
                             editing = nil
                             selection = []
+                        }
+                        .onExitCommand {
+                            review.cancelEdit()
+                            editing = nil
                         }
                 }
             }

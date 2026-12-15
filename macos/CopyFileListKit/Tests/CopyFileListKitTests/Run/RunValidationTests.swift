@@ -45,6 +45,41 @@ struct RunValidationTests {
         #expect(message(options()) == nil)
     }
 
+    // MARK: The log and what is read
+
+    @Test(arguments: ["pull.log", "pull.log.missing.txt", "pull.log.existing.txt"])
+    func aListTheLogWouldWriteToIsRefusedAndLeftAsItWas(name: String) async throws {
+        // Looking again for the names an earlier run did not find, with the log still set to that run's
+        let list = try tree.file("logs/" + name, "A001\n")
+        let result = await finish(options { $0.input = .fileList(list) })
+
+        #expect(result.errorMessage == "File list is a file this run's log would write to: \(list.path)\nChoose another log file.")
+        #expect(try tree.contents("logs/" + name) == "A001\n")
+    }
+
+    @Test func aDryRunThatWritesNoLogMayReadAnEarlierRunsList() async throws {
+        let list = try tree.file("logs/pull.log.missing.txt", "A001\n")
+        let result = await finish(options { $0.input = .fileList(list); $0.dryRun = true })
+
+        #expect(result.errorMessage == nil)
+    }
+
+    @Test func theNamesOfAnEarlierScanMayBeBesideTheLog() async throws {
+        let names = try tree.file("logs/pull.log.burnin.txt", "A001\n")
+        let result = await finish(options { $0.input = .burnInNames(names) })
+
+        #expect(result.errorMessage == nil)
+    }
+
+    @Test func anExcludeFileTheLogWouldWriteToIsRefusedHoweverItIsWritten() async throws {
+        try tree.file("logs/pull.log.existing.txt", "A001.mov\n")
+        try FileManager.default.createSymbolicLink(at: tree.url("shortcut"), withDestinationURL: tree.url("logs"))
+        let exclude = tree.url("shortcut/pull.log.existing.txt")
+        let result = await finish(options { $0.excludeFile = exclude })
+
+        #expect(result.errorMessage == "Exclude file is a file this run's log would write to: \(exclude.path)\nChoose another log file.")
+    }
+
     // MARK: Folders
 
     @Test func aSourceThatIsNotThere() {

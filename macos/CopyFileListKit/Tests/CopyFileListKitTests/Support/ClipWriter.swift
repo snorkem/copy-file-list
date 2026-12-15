@@ -57,9 +57,10 @@ enum ClipWriter {
     ///   - backing: How opaque the box behind the top name is, from 0 to 1.
     ///   - frameTimes: When each frame is shown, in seconds, for a video whose frames are not evenly
     ///     spaced. Left out, frame `n` is shown at `n / fps`.
+    ///   - transform: How the file says its picture is to be turned when it is shown.
     static func write(to url: URL, shots: [(top: String, bottom: String)], framesPerShot: Int = 12,
                       backing: Double = 1.0, width: Int = 1280, height: Int = 720, fps: Int = 24,
-                      frameTimes: [Double]? = nil, proRes: Bool = false) async throws {
+                      frameTimes: [Double]? = nil, proRes: Bool = false, transform: CGAffineTransform = .identity) async throws {
         /// When a frame is shown. One past the last frame gives the end of the video.
         func time(of index: Int) -> CMTime {
             guard let frameTimes else { return CMTime(value: CMTimeValue(index), timescale: CMTimeScale(fps)) }
@@ -87,6 +88,7 @@ enum ClipWriter {
         ]
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = false
+        input.transform = transform
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: width,

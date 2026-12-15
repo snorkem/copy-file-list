@@ -168,10 +168,12 @@ public struct FileCopier: Sendable {
             try Self.copyContents(from: source, to: partial.path, tracker: tracker)
 
             if verify, !verifyCopy(file.source, against: partial) {
+                if Task.isCancelled { return .cancelled }
                 let message = CopyError.verificationFailed.localizedDescription
                 log.log("  ERROR: \(message): \(source) -> \(destination)", console: false)
                 return .failed(message)
             }
+            if !verify { try Self.checkSize(of: partial, against: file.source) }
 
             try Self.moveIntoPlace(partial.path, destination)
             log.log("  Copied to: \(destination)", console: false)
@@ -185,6 +187,11 @@ public struct FileCopier: Sendable {
         }
     }
 
+    /// What is copied: the data, the extended attributes, the dates, the permissions and the flags,
+    /// as Python's `copy2` does. Access lists are left behind, also as there: one that forbids
+    /// deleting the source would keep the copy from being given its name, or removed.
+    private static let whatToCopy = copyfile_flags_t(COPYFILE_DATA | COPYFILE_XATTR | COPYFILE_STAT)
+
     /// Copies a file's data and metadata to the partial file with the system's `copyfile`.
     ///
     /// - Throws: `CancellationError` when the task was cancelled part way, `CopyError.system` otherwise.
@@ -192,14 +199,19 @@ public struct FileCopier: Sendable {
         guard let state = copyfile_state_alloc() else {
             throw CopyError.system(code: ENOMEM, path: source, secondPath: partial)
         }
-        defer { copyfile_state_free(state) }
         // copyfile takes the callback itself, not a pointer to it, through its untyped parameter
         copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CB), unsafeBitCast(copyStatusCallback, to: UnsafeRawPointer.self))
         copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CTX), Unmanaged.passUnretained(tracker).toOpaque())
 
         // Data and metadata. A source that is a symbolic link is followed, as Python's copy2 follows it
-        guard copyfile(source, partial, state, copyfile_flags_t(COPYFILE_ALL)) != 0 else { return }
+        let result = copyfile(source, partial, state, whatToCopy)
         var code = errno
+        // This closes the copy, and a server may only say now that it could not take the data
+        let closed = copyfile_state_free(state)
+        if result == 0 {
+            guard closed == 0 else { throw CopyError.lastSystemError(path: source, secondPath: partial) }
+            return
+        }
 
         if tracker.stoppedByCancellation { throw CancellationError() }
         if tracker.writeError != 0 { code = tracker.writeError }
@@ -225,6 +237,13 @@ public struct FileCopier: Sendable {
         throw CopyError.system(code: code, path: source, secondPath: partial)
     }
 
+    /// Checks that a finished copy is as long as its source. It is the least that can be asked of a
+    /// copy, and costs nothing: a server can lose the end of a file without a word.
+    static func checkSize(of copy: URL, against source: URL) throws {
+        let (arrived, size) = (try CopyVerifier.fileSize(copy), try CopyVerifier.fileSize(source))
+        guard arrived == size else { throw CopyError.incomplete(arrived: arrived, of: size) }
+    }
+
     /// Checks a finished copy against its source by size and hash, logging the result as the Python tool does.
     func verifyCopy(_ source: URL, against copy: URL) -> Bool {
         if let verifyOverride { return verifyOverride(source, copy) }
@@ -246,6 +265,9 @@ public struct FileCopier: Sendable {
 
             log.log("  VERIFY SUCCESS: \(source.path)\n  \(sourceSize) bytes, \(kind)\n  Source: \(sourceHash.hex)\n  Destination: \(copyHash.hex)")
             return true
+        } catch is CancellationError {
+            // Stopped part of the way through, which says nothing about the copy
+            return false
         } catch {
             log.log("  VERIFY ERROR: Verification error for \(source.path): \(error.localizedDescription)")
             log.debug(String(describing: error))

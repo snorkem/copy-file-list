@@ -58,6 +58,7 @@ public struct CopyRun: Sendable {
     /// - Parameter emit: Called for every event, in order, on the task doing the work. It should
     ///   return quickly, since the run waits for it.
     func run(emit: @escaping @Sendable (RunEvent) -> Void) async throws {
+        try RunValidation.checkLog(options)
         let log = try RunLog(logFile: options.logFile, dryRun: options.dryRun, debug: options.debug,
                              tool: tool, clock: clock) { message, console in
             emit(.log(message, console: console))
@@ -102,6 +103,7 @@ private struct Work {
         summary.sourcesSpecified = options.sources.count
 
         try RunValidation.check(options)
+        try checkExcludePatterns()
         emit(.phase(.readingInput))
         var names: [String] = []
         do {
@@ -118,7 +120,7 @@ private struct Work {
             log.log("Burn-in scan completed. Names written to: \(log.files.burnInNames.path)")
             return summary
         }
-        let filters = try readFilters()
+        let filters = readFilters()
         let mode = MatchMode(input: options.input, useRegex: options.useRegex)
         if mode == .regex {
             for name in names {
@@ -133,6 +135,7 @@ private struct Work {
             emit(.phase(.searching))
             let index = FileIndex(sources: options.sources, excluding: options.destinations, log: log)
             summary.directoriesSearched = index.directoriesSearched
+            summary.foldersNotSearched = index.foldersNotSearched
             if !shouldStop() {
                 let finder = FileFinder(index: index, mode: mode, filters: filters,
                                         firstMatchOnly: options.firstMatchOnly, log: log)
@@ -238,8 +241,22 @@ private struct Work {
         return result.names
     }
 
+    /// Stops the run when an exclude pattern cannot be read. Asked before the names are read, which
+    /// for a burn-in can take many minutes.
+    private func checkExcludePatterns() throws {
+        guard options.useRegex else { return }
+        // A pattern that cannot be read would exclude nothing, and files the user meant to leave
+        // behind would be copied. A file that cannot be read is reported by `readFilters`
+        let inFile = options.excludeFile.flatMap { try? NameList.load($0) } ?? []
+        for pattern in inFile + NameList.parse(options.excludePatterns.joined(separator: "\n")) {
+            if let reason = NamePattern.regexError(in: pattern) {
+                throw RunError.invalidExcludePattern(pattern, reason: reason)
+            }
+        }
+    }
+
     /// The exclude patterns, from the exclude file and those given directly, with the size limit.
-    private func readFilters() throws -> SearchFilters {
+    private func readFilters() -> SearchFilters {
         var patterns: [String] = []
         if let file = options.excludeFile {
             do {
@@ -252,15 +269,6 @@ private struct Work {
         patterns += NameList.parse(options.excludePatterns.joined(separator: "\n"))
         if options.excludeFile != nil || !patterns.isEmpty {
             log.log("Loaded \(patterns.count) exclude patterns")
-        }
-        if options.useRegex {
-            // A pattern that cannot be read would exclude nothing, and files the user meant to
-            // leave behind would be copied
-            for pattern in patterns {
-                if let reason = NamePattern.regexError(in: pattern) {
-                    throw RunError.invalidExcludePattern(pattern, reason: reason)
-                }
-            }
         }
         return SearchFilters(excludePatterns: patterns, excludeUsesRegex: options.useRegex, maxSizeMB: options.maxSizeMB)
     }
@@ -301,14 +309,12 @@ private struct Work {
             if shouldStop() { break }
 
             var outcome = finder.find(name)
-            summary.excludedByPattern += outcome.excluded
-            summary.excludedBySize += outcome.tooLarge
             var lookAlike = false
             // A burn-in name with no file of that name may have been misread
             if outcome.files.isEmpty, options.input.isBurnIn {
+                // This finds the files of exactly that name again, so what the first search left out
+                // is not counted as well
                 outcome = finder.findLookAlikes(name)
-                summary.excludedByPattern += outcome.excluded
-                summary.excludedBySize += outcome.tooLarge
                 if !outcome.files.isEmpty {
                     lookAlike = true
                     summary.lookAlikeMatches += 1
@@ -317,6 +323,8 @@ private struct Work {
                     }
                 }
             }
+            summary.excludedByPattern += outcome.excluded
+            summary.excludedBySize += outcome.tooLarge
 
             if outcome.files.isEmpty {
                 log.log("  No files found matching: \(name) in any source directory", console: false)
@@ -355,7 +363,8 @@ private struct Work {
         let count = options.destinations.count
         for (offset, destination) in options.destinations.enumerated() {
             if shouldStop() { return }
-            emit(.phase(.copying(destination: destination, number: offset + 1, of: count)))
+            let copying = RunPhase.copying(destination: destination, number: offset + 1, of: count)
+            emit(.phase(copying))
             log.log("\n\(SummaryText.rule)")
             log.log("Processing destination \(offset + 1)/\(count): \(destination.path)")
             log.log("\(SummaryText.rule)\n")
@@ -365,11 +374,22 @@ private struct Work {
                 continue
             }
 
+            // With Verify on, files already there are read in full, which can take longer than the
+            // copying: it has a phase of its own from the first one read
+            var isComparing = false
             let plan = CopyPlanner.plan(files: files.files, destination: destination, subfolders: files.subfolders,
-                                        verify: options.verify, dryRun: options.dryRun, log: log)
+                                        verify: options.verify, dryRun: options.dryRun, log: log) { file, done, total in
+                if !isComparing { emit(.phase(.comparing(destination: destination, number: offset + 1, of: count))) }
+                isComparing = true
+                emit(.compareProgress(file: file, done: done, of: total))
+            }
+            if plan.wasStopped {
+                stopped = true
+                return
+            }
+            if isComparing { emit(.phase(copying)) }
             summary.filesFound = plan.all.count
             summary.filesSkipped += plan.existing.count
-            summary.filesReplaced += plan.replaced.count
             summary.duplicatesSkipped += plan.duplicates.count
             for file in plan.duplicates {
                 emit(.skipped(source: file.source, destination: file.destination, reason: .duplicateName))
@@ -399,6 +419,8 @@ private struct Work {
                     emit(.failed(source: failure.file.source, destination: failure.file.destination, message: failure.message))
                 }
             }
+            let replaced = Set(plan.replaced.map(\.destination.path))
+            summary.filesReplaced += outcome.copied.count(where: { replaced.contains($0.destination.path) })
             summary.filesCopied += outcome.copied.count
             summary.bytesCopied += outcome.bytesCopied
             summary.copyFailures += outcome.failures.count

@@ -145,7 +145,7 @@ import Testing
 
     // MARK: Sources and folders that cannot be read
 
-    @Test func aMissingSourceIsSkippedWithOneDebugLine() throws {
+    @Test func aMissingSourceIsSkippedAndReported() throws {
         let tree = try TempTree()
         try tree.file("src/a.mov")
         let log = RecordingLog()
@@ -153,8 +153,8 @@ import Testing
         #expect(Self.paths(index, in: tree) == ["src/a.mov"])
         #expect(index.entries.map(\.sourceIndex) == [1])
         #expect(index.directoriesSearched == 1)
-        #expect(log.debugMessages == ["Source directory does not exist: \(tree.url("missing").path)"])
-        #expect(log.messages.isEmpty)
+        #expect(index.foldersNotSearched == 1)
+        #expect(log.consoleMessages == ["Warning: Source directory does not exist: \(tree.url("missing").path)"])
     }
 
     @Test func aSourceThatIsAFileIsSkippedTheSameWay() throws {
@@ -164,10 +164,10 @@ import Testing
         let index = FileIndex(sources: [file], log: log)
         #expect(index.entries.isEmpty)
         #expect(index.directoriesSearched == 0)
-        #expect(log.debugMessages == ["Source directory does not exist: \(file.path)"])
+        #expect(log.consoleMessages == ["Warning: Source directory does not exist: \(file.path)"])
     }
 
-    @Test func aSourceThatCannotBeReadIsSkippedWithOneDebugLine() throws {
+    @Test func aSourceThatCannotBeReadIsSkippedAndReported() throws {
         let tree = try TempTree()
         try tree.file("locked/a.mov")
         let locked = tree.url("locked")
@@ -177,10 +177,11 @@ import Testing
         let index = FileIndex(sources: [locked], log: log)
         #expect(index.entries.isEmpty)
         #expect(index.directoriesSearched == 0)
-        #expect(log.debugMessages == ["Source directory is not readable: \(locked.path)"])
+        #expect(index.foldersNotSearched == 1)
+        #expect(log.consoleMessages == ["Warning: Source directory is not readable: \(locked.path)"])
     }
 
-    @Test func aFolderThatCannotBeReadIsSkippedSilently() throws {
+    @Test func aFolderThatCannotBeReadIsPassedOverAndReported() throws {
         let tree = try TempTree()
         try tree.file("src/a.mov")
         try tree.file("src/locked/secret.mov")
@@ -193,8 +194,39 @@ import Testing
         #expect(Self.paths(index, in: tree) == ["src/a.mov", "src/open/b.mov"])
         // As in Python, a folder that could not be listed is not counted as searched
         #expect(index.directoriesSearched == 2)
-        #expect(log.debugMessages.isEmpty)
+        #expect(index.foldersNotSearched == 1)
+        #expect(log.consoleMessages == ["Warning: Folder could not be read and was not searched: \(locked.path)"])
+    }
+
+    @Test(arguments: [".Trashes", ".Spotlight-V100", "System Volume Information", "lost+found"])
+    func aFolderTheSystemKeepsToItselfIsNotWorthAWarning(name: String) throws {
+        // Every drive has some of these, closed to everyone but the system
+        let tree = try TempTree()
+        try tree.file("card/a.mov")
+        let kept = try tree.folder("card/" + name)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: kept.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: kept.path) }
+        let log = RecordingLog()
+        let index = FileIndex(sources: [tree.url("card")], log: log)
+        #expect(Self.paths(index, in: tree) == ["card/a.mov"])
+        #expect(index.foldersNotSearched == 0)
         #expect(log.messages.isEmpty)
+        #expect(log.debugMessages == ["Folder could not be read and was not searched: \(kept.path)"])
+    }
+
+    @Test func theMetadataFileOfAClipComesAfterTheClip() throws {
+        // A card or shuttle drive that cannot hold extended attributes keeps them in a second file,
+        // which must never be taken as the first match in place of the clip
+        let tree = try TempTree()
+        for name in ["._A001_C002.mov", "A001_C002.mov", ".hidden.mov", "._Z.mov"] {
+            try CopyTestSupport.exactFile(tree.url("card").path + "/" + name)
+        }
+        let index = FileIndex(sources: [tree.url("card")])
+        #expect(index.entries.map(\.name) == [".hidden.mov", "A001_C002.mov", "._A001_C002.mov", "._Z.mov"])
+        for (mode, pattern) in [(MatchMode.glob, "*C002*"), (.regex, "C002")] {
+            let found = FileFinder(index: index, mode: mode, firstMatchOnly: true).find(pattern)
+            #expect(found.files.map(\.lastPathComponent) == ["A001_C002.mov"])
+        }
     }
 
     // MARK: Destinations
@@ -233,20 +265,29 @@ import Testing
         }
     }
 
-    @Test func aSourceInsideADestinationIsNotSearched() throws {
+    @Test func aSourceInsideADestinationIsSearched() throws {
+        // Copying to the top of a drive from a folder on it. Earlier copies are above the source,
+        // so they cannot be found again
+        let tree = try TempTree()
+        try tree.file("edit/earlier copy.mov")
+        try tree.file("edit/cards/day1/b.mov")
+        let log = RecordingLog()
+        let index = FileIndex(sources: [tree.url("edit/cards")], excluding: [tree.url("edit")], log: log)
+        #expect(Self.paths(index, in: tree) == ["edit/cards/day1/b.mov"])
+        #expect(index.foldersNotSearched == 0)
+        #expect(log.messages.isEmpty)
+    }
+
+    @Test func aSourceThatIsAlsoADestinationIsNotSearchedAndReported() throws {
         let tree = try TempTree()
         try tree.file("pulls/a.mov")
-        try tree.file("pulls/day1/b.mov")
         try tree.file("other/c.mov")
         let log = RecordingLog()
-        let index = FileIndex(sources: [tree.url("pulls/day1"), tree.url("pulls"), tree.url("other")],
-                              excluding: [tree.url("pulls")], log: log)
+        let index = FileIndex(sources: [tree.url("pulls"), tree.url("other")], excluding: [tree.url("pulls")], log: log)
         #expect(Self.paths(index, in: tree) == ["other/c.mov"])
         #expect(index.directoriesSearched == 1)
-        #expect(log.debugMessages == [
-            "Source directory is inside a destination and is not searched: \(tree.url("pulls/day1").path)",
-            "Source directory is inside a destination and is not searched: \(tree.url("pulls").path)",
-        ])
+        #expect(index.foldersNotSearched == 1)
+        #expect(log.consoleMessages == ["Warning: Source directory is also a destination and is not searched: \(tree.url("pulls").path)"])
     }
 
     // MARK: Counting folders

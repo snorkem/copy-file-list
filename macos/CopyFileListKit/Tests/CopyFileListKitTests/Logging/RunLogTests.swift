@@ -291,6 +291,37 @@ struct RunLogTests {
         // The other files are still written
         #expect(try tree.contents("logs/pull.log.missing.txt").hasSuffix("A001\n"))
     }
+
+    @Test(.enabled(if: TestVolume.isAvailable), .timeLimit(.minutes(2)))
+    func linesLoggedWhileTheDiskIsFullAreWrittenOnceThereIsRoomAgain() async throws {
+        let volume = try await TestVolume.mounted(megabytes: 4, in: tree)
+        defer { volume.detach() }
+        let file = volume.mountPoint.appendingPathComponent("pull.log")
+        let heard = Heard()
+        let log = try RunLog(logFile: file, dryRun: false, debug: false, clock: fixedClock, onLine: heard.listener)
+        log.log("before")
+
+        // Fill the disk to the last byte, then log more than any space left over in the log's last block
+        let filler = volume.mountPoint.appendingPathComponent("filler")
+        let descriptor = open(filler.path, O_WRONLY | O_CREAT, 0o644)
+        try #require(descriptor >= 0)
+        for count in [65_536, 4_096, 512, 1] {
+            let block = [UInt8](repeating: 1, count: count)
+            while write(descriptor, block, count) == count {}
+        }
+        close(descriptor)
+        let long = (1...20).map { "\($0) " + String(repeating: "x", count: 4_000) }
+        long.forEach { log.log($0) }
+        let warnings = heard.console.filter { $0.hasPrefix("Warning: ") }
+        #expect(warnings == ["Warning: Could not write to the log file \(file.path): No space left on device"])
+
+        try FileManager.default.removeItem(at: filler)
+        log.log("after")
+        log.close()
+
+        let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
+        #expect(Array(lines.suffix(23)) == ["before"] + long + ["after", ""])
+    }
 }
 
 @Suite("Dates and times in the log")

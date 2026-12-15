@@ -13,7 +13,7 @@ import Testing
     init() throws {
         root = URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath()
             .appendingPathComponent("copyfilelist-app-tests-\(UUID().uuidString)", isDirectory: true)
-        defaultsName = "copyfilelist-tests-\(UUID().uuidString)"
+        defaultsName = temporarySettingsName()
         model = AppModel(store: SettingsStore(defaults: UserDefaults(suiteName: defaultsName)!)) { options in
             CopyRun(options: options, tool: "the tests").start()
         }

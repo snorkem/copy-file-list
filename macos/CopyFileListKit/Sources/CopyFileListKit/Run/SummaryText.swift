@@ -36,6 +36,9 @@ enum SummaryText {
         if summary.destinationsSkipped > 0 {
             lines.append("Destinations skipped: \(summary.destinationsSkipped)")
         }
+        if summary.foldersNotSearched > 0 {
+            lines.append("Folders that could not be searched: \(summary.foldersNotSearched)")
+        }
         lines += [
             "Duplicate filenames skipped: \(summary.duplicatesSkipped)",
             "Patterns with no matches: \(summary.namesMissing)",

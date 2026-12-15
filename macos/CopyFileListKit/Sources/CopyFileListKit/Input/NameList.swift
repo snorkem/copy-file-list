@@ -5,6 +5,9 @@ import Foundation
 /// File lists, burn-in name lists and exclude lists all follow the same rule: each line is trimmed,
 /// blank lines and lines that start with `#` are left out, and the rest are kept in order,
 /// repeats included.
+///
+/// The headings in a run's own lists of missing and existing files are left out too, so that the
+/// names one run did not find can be looked for by the next. The Python tool takes them for names.
 public enum NameList {
     /// The names in the text of a list.
     ///
@@ -15,9 +18,17 @@ public enum NameList {
         for line in TextLines.split(TextLines.withoutByteOrderMark(text)) {
             let name = TextLines.trimming(line, where: \.isPythonSpace)
             guard let first = name.first, first != "#" else { continue }
-            names.append(String(name))
+            let text = String(name)
+            if !isRunHeading(text) { names.append(text) }
         }
         return names
+    }
+
+    /// Whether a line is one that `RunLog` writes above the names of a run.
+    private static func isRunHeading(_ line: String) -> Bool {
+        guard line.hasPrefix("=== "), line.hasSuffix(" ===") else { return false }
+        return ["=== Missing Files Log ===", "=== Existing Files Log ==="].contains(line)
+            || line.hasPrefix("=== Session: ") || line.hasPrefix("=== First Session: ")
     }
 
     /// The names in a list file, in whatever text encoding it was saved.

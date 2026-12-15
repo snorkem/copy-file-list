@@ -16,7 +16,8 @@ public enum CopyVerifier {
     ///
     /// - Returns: The hash as 16 hexadecimal digits, and whether it was made from samples of a
     ///   large file instead of the whole file.
-    /// - Throws: `CopyError.system` when the file cannot be opened or read.
+    /// - Throws: `CopyError.system` when the file cannot be opened or read, and `CancellationError`
+    ///   when the task is cancelled while it is being read.
     public static func hash(of file: URL) throws -> (hex: String, sampled: Bool) {
         try hash(of: file, sampleAbove: sampleThreshold)
     }
@@ -44,6 +45,7 @@ public enum CopyVerifier {
             var position = offset
             let end = offset + limit
             while position < end {
+                try Task.checkCancellation()
                 let wanted = min(buffer.count, Int(end - position))
                 let count = pread(descriptor, buffer.baseAddress, wanted, position)
                 if count < 0 {
@@ -70,7 +72,8 @@ public enum CopyVerifier {
     /// Whether two files hold the same data: the same size, then the same hash.
     ///
     /// Files of different sizes are not read.
-    /// - Throws: `CopyError.system` when either file cannot be measured or read.
+    /// - Throws: `CopyError.system` when either file cannot be measured or read, and
+    ///   `CancellationError` when the task is cancelled while they are being read.
     public static func filesMatch(_ first: URL, _ second: URL) throws -> Bool {
         try filesMatch(first, second, sampleAbove: sampleThreshold)
     }

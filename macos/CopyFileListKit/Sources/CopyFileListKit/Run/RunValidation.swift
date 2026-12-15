@@ -17,6 +17,9 @@ public enum RunError: LocalizedError, Equatable {
     case fileMissing(InputKind, path: String)
     case fileUnreadable(InputKind, path: String)
 
+    /// A file the run reads from is one its log would write to.
+    case logIsInput(InputKind, path: String)
+
     /// A name in the list is not a regular expression the app can read.
     case invalidPattern(String, reason: String)
 
@@ -31,6 +34,8 @@ public enum RunError: LocalizedError, Equatable {
         case .noDestinations: "No destination directories specified"
         case .fileMissing(let kind, let path): "\(kind.rawValue) does not exist: \(path)"
         case .fileUnreadable(let kind, let path): "\(kind.rawValue) is not readable: \(path)"
+        case .logIsInput(let kind, let path):
+            "\(kind.rawValue) is a file this run's log would write to: \(path)\nChoose another log file."
         case .invalidPattern(let pattern, let reason): "Invalid regex pattern: \(pattern) - \(reason)"
         case .invalidExcludePattern(let pattern, let reason): "Invalid exclude regex pattern: \(pattern) - \(reason)"
         }
@@ -81,6 +86,39 @@ enum RunValidation {
         if let exclude = options.excludeFile {
             try checkFile(exclude, .excludeFile)
         }
+    }
+
+    /// Makes sure the run's log does not write into a file the run reads.
+    ///
+    /// Asked before the log is started, which is why it is apart from the other checks. It is an
+    /// easy mistake to make: the list of names an earlier run did not find is beside that run's log,
+    /// and the log file is remembered from one run to the next.
+    static func checkLog(_ options: RunOptions) throws {
+        let files = RunLog.Files(logFile: options.logFile)
+        var written: [URL] = options.dryRun ? [] : [files.log, files.missing, files.existing]
+        if options.debug { written.append(files.debug) }
+
+        var read: [(RunError.InputKind, URL)] = []
+        switch options.input {
+        case .fileList(let file), .burnInNames(let file): read.append((.fileList, file))
+        case .edl(let file): read.append((.edl, file))
+        case .burnInVideo(let video, _, _):
+            read.append((.burnInVideo, video))
+            written += [files.burnInNames, files.burnInReport]
+        case .names: break
+        }
+        if let exclude = options.excludeFile { read.append((.excludeFile, exclude)) }
+
+        for (kind, file) in read where written.contains(where: { isSameFile($0, file) }) {
+            throw RunError.logIsInput(kind, path: file.path)
+        }
+    }
+
+    /// Whether two paths lead to one file that is there.
+    private static func isSameFile(_ first: URL, _ second: URL) -> Bool {
+        var (one, other) = (stat(), stat())
+        guard stat(first.path, &one) == 0, stat(second.path, &other) == 0 else { return false }
+        return one.st_dev == other.st_dev && one.st_ino == other.st_ino
     }
 
     private static func checkFile(_ file: URL, _ kind: RunError.InputKind) throws {

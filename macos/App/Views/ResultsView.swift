@@ -12,7 +12,7 @@ struct ResultsView: View {
             HStack(spacing: Spacing.related) {
                 Picker("Results", selection: $model.resultsTab) {
                     ForEach(ResultsTab.allCases) { tab in
-                        Text(title(of: tab)).tag(tab)
+                        Text(model.title(of: tab)).tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -37,41 +37,35 @@ struct ResultsView: View {
         .frame(minHeight: 200)
     }
 
-    /// A list's name, with how many entries it holds once it holds any.
-    private func title(of tab: ResultsTab) -> String {
-        guard let count = model.count(in: tab), count > 0 else { return tab.title }
-        return "\(tab.title) \(count.formatted())"
-    }
-
     @ViewBuilder
     private var list: some View {
         switch model.resultsTab {
         case .copied:
-            CopiedTable(rows: monitor.copied)
-                .overlay { emptyNote(monitor.copied.isEmpty, "Nothing was copied.") }
+            CopiedTable(rows: monitor.copied, isDryRun: model.isDryRun)
+                .overlay { note(model.emptyNote(in: .copied)) }
         case .missing:
             Table(monitor.missing) {
                 TableColumn("Name") { row in
                     Text(row.name).monospaced().textSelection(.enabled)
                 }
             }
-            .overlay { emptyNote(monitor.missing.isEmpty, "Every name was found.") }
+            .overlay { note(model.emptyNote(in: .missing)) }
         case .skipped:
             ProblemTable(rows: monitor.skipped)
-                .overlay { emptyNote(monitor.skipped.isEmpty, "Nothing was skipped.") }
+                .overlay { note(model.emptyNote(in: .skipped)) }
         case .failed:
             ProblemTable(rows: monitor.failed)
-                .overlay { emptyNote(monitor.failed.isEmpty, "Nothing failed.") }
+                .overlay { note(model.emptyNote(in: .failed)) }
         case .log:
             LogView(lines: monitor.logLines, runNumber: monitor.runNumber)
-                .overlay { emptyNote(monitor.logLines.isEmpty && !monitor.isRunning, "The log of a run appears here.", always: true) }
+                .overlay { note(monitor.logLines.isEmpty && !monitor.isRunning ? "The log of a run appears here." : nil) }
         }
     }
 
-    /// What an empty list says. Before the first run the lists say nothing about a run that has not happened.
+    /// What an empty list says.
     @ViewBuilder
-    private func emptyNote(_ isEmpty: Bool, _ text: String, always: Bool = false) -> some View {
-        if isEmpty, always || monitor.state != .idle, !monitor.isRunning || always {
+    private func note(_ text: String?) -> some View {
+        if let text {
             Text(text)
                 .foregroundStyle(.secondary)
                 .allowsHitTesting(false)
@@ -79,9 +73,11 @@ struct ResultsView: View {
     }
 }
 
-/// Files that were copied: the file, where it was found and where it went.
+/// Files that were copied, or that a dry run would copy: the file, where it was found and where it goes.
 private struct CopiedTable: View {
     let rows: [FileResult]
+    /// The files were not copied, so there is no copy to show.
+    let isDryRun: Bool
 
     @State private var selection: Set<FileResult.ID> = []
 
@@ -104,9 +100,11 @@ private struct CopiedTable: View {
         }
         .contextMenu(forSelectionType: FileResult.ID.self) { chosen in
             Button("Show Original in Finder") { Panels.showInFinder(files(chosen).map(\.source)) }
-            Button("Show Copy in Finder") { Panels.showInFinder(files(chosen).map(\.destination)) }
+            if !isDryRun {
+                Button("Show Copy in Finder") { Panels.showInFinder(files(chosen).map(\.destination)) }
+            }
         } primaryAction: { chosen in
-            Panels.showInFinder(files(chosen).map(\.destination))
+            Panels.showInFinder(files(chosen).map(isDryRun ? \.source : \.destination))
         }
     }
 
