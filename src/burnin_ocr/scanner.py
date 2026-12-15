@@ -1,0 +1,174 @@
+"""Scanning a video for the names in its burn-in boxes."""
+
+import csv
+import time
+from typing import Callable, Dict, List, Optional, Tuple
+
+from .autodetect import DetectedField, detect_boxes
+from .cleanup import lookalike_key
+from .engine import OCREngine, create_engine
+from .regions import Box, format_box, validate_boxes
+from .tracker import BoxTracker, Sighting
+from .video import VideoReader, frame_to_timecode
+
+# Frames between progress updates
+PROGRESS_INTERVAL = 24
+
+# A spelling seen for less than this share of the frames of a look-alike
+# spelling is treated as a misreading of it
+VARIANT_SHARE = 0.25
+
+REPORT_COLUMNS = ['Name', 'Box', 'First Seen', 'First Frame', 'Frames Seen', 'Reads', 'Confidence', 'Status']
+
+
+class ScanResult:
+    """The names found by scanning a video."""
+
+    def __init__(self, video_path: str, boxes: List[Box], auto_detected: List[DetectedField],
+                 fps: float, frame_count: int, read_count: int, elapsed: float):
+        self.video_path = video_path
+        self.boxes = boxes
+        self.auto_detected = auto_detected  # Empty when the boxes were given
+        self.fps = fps
+        self.frame_count = frame_count
+        self.read_count = read_count
+        self.elapsed = elapsed
+
+        self.accepted = []  # Sightings whose names are used
+        self.merged = []    # (sighting, name it was merged into)
+        self.rejected = []  # Sightings read too few times to trust
+
+    @property
+    def names(self) -> List[str]:
+        """Unique names found, sorted."""
+        return sorted({sighting.name for sighting in self.accepted})
+
+    def add_sightings(self, accepted: List[Sighting], rejected: List[Sighting]) -> None:
+        """Add the names seen in one box."""
+        self.accepted.extend(accepted)
+        self.rejected.extend(rejected)
+
+    def merge_variants(self) -> None:
+        """
+        Fold misread spellings into the spelling they are a variant of.
+
+        Spellings that differ only by case, spaces or look-alike characters
+        (0/O, 1/I/l) are compared by how long each was on screen. Case differences
+        always merge into the spelling seen most. Other variants merge only
+        when seen for a small share of the frames, so two real names that
+        happen to look alike are both kept.
+        """
+        frames = {}  # name -> frames seen across all boxes
+        for sighting in self.accepted:
+            frames[sighting.name] = frames.get(sighting.name, 0) + sighting.frames_seen
+
+        groups = {}  # look-alike key -> names
+        for name in frames:
+            groups.setdefault(lookalike_key(name), []).append(name)
+
+        merge_into = {}
+        for names in groups.values():
+            main = max(names, key=lambda name: frames[name])
+            for name in names:
+                if name == main:
+                    continue
+                if name.upper() == main.upper() or frames[name] < VARIANT_SHARE * frames[main]:
+                    merge_into[name] = main
+
+        self.merged.extend((sighting, merge_into[sighting.name])
+                           for sighting in self.accepted if sighting.name in merge_into)
+        self.accepted = [sighting for sighting in self.accepted if sighting.name not in merge_into]
+
+
+def scan_video(video_path: str, boxes: Optional[List[Box]] = None, engine: Optional[OCREngine] = None,
+               progress: Optional[Callable[[int, int], None]] = None,
+               detect_progress: Optional[Callable[[int, int], None]] = None) -> ScanResult:
+    """
+    Scan every frame of a video for the names in its burn-in boxes.
+
+    Args:
+        video_path: Path to the video file
+        boxes: Burn-in boxes to read (up to MAX_BOXES); found automatically if not given
+        engine: OCR engine to use; created if not given
+        progress: Called with (frames_done, frame_count) during the scan
+        detect_progress: Called with (samples_done, sample_count) while finding the boxes
+
+    Returns:
+        The ScanResult
+
+    Raises:
+        ValueError: If the video cannot be opened, or no boxes were given and none were found
+        MissingDependencyError: If the OCR packages are not installed
+    """
+    start_time = time.time()
+    engine = engine or create_engine()
+
+    with VideoReader(video_path) as reader:
+        auto_detected = []
+        if not boxes:
+            auto_detected = detect_boxes(reader, engine, progress=detect_progress)
+            boxes = [field.box for field in auto_detected]
+            if not boxes:
+                raise ValueError(f"No burn-in names were found in: {video_path}\n"
+                                 f"Set the burn-in boxes by hand to say where the names are.")
+        validate_boxes(boxes)
+
+        trackers = [BoxTracker(box, index + 1, engine) for index, box in enumerate(boxes)]
+        frames_done = 0
+        for frame_index, frame in reader.frames():
+            for tracker in trackers:
+                tracker.process(frame_index, frame)
+            frames_done = frame_index + 1
+            if progress and frame_index % PROGRESS_INTERVAL == 0:
+                progress(frames_done, max(reader.frame_count, frames_done))
+        if progress:
+            progress(frames_done, frames_done)
+
+        result = ScanResult(video_path, list(boxes), auto_detected, reader.fps, frames_done,
+                            sum(tracker.read_count for tracker in trackers), time.time() - start_time)
+
+    for tracker in trackers:
+        result.add_sightings(*tracker.sightings())
+    result.merge_variants()
+    return result
+
+
+def write_names(result: ScanResult, names_path: str) -> None:
+    """Write the names found to a text file, one per line, in the form of a file list."""
+    with open(names_path, 'w', encoding='utf-8') as f:
+        f.write(f"# Names read from the burn-in of: {result.video_path}\n")
+        for name in result.names:
+            f.write(f"{name}\n")
+
+
+def write_report(result: ScanResult, report_path: str) -> None:
+    """Write a CSV report of every name read, including those merged or rejected."""
+    rows = [(sighting, 'accepted') for sighting in result.accepted]
+    rows += [(sighting, f"merged into {name}") for sighting, name in result.merged]
+    rows += [(sighting, 'rejected: not read consistently') for sighting in result.rejected]
+    rows.sort(key=lambda row: (row[0].first_frame, row[0].box_index))
+
+    with open(report_path, 'w', encoding='utf-8', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(REPORT_COLUMNS)
+        for sighting, status in rows:
+            writer.writerow([sighting.name, sighting.box_index,
+                             frame_to_timecode(sighting.first_frame, result.fps), sighting.first_frame,
+                             sighting.frames_seen, sighting.reads, f"{sighting.confidence:.2f}", status])
+
+
+def read_report(report_path: str) -> List[Dict[str, str]]:
+    """Read a report written by write_report. Returns one dictionary per row."""
+    with open(report_path, 'r', encoding='utf-8', newline='') as f:
+        return list(csv.DictReader(f))
+
+
+def describe_boxes(result: ScanResult) -> List[str]:
+    """Describe the boxes a scan used, one line per box, for logging."""
+    lines = []
+    for index, box in enumerate(result.boxes):
+        line = f"Box {index + 1}: {format_box(box)}"
+        if result.auto_detected:
+            line += f" (auto-detected, e.g. {result.auto_detected[index].example})"
+        lines.append(line)
+    return lines

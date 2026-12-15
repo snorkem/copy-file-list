@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-File Search and Copy Utility v3.3
+File Search and Copy Utility v3.4
 ==================================
 This script searches for files in one or more source directories
-based on a list of filenames or by parsing an EDL file, then copies
-them to a destination directory. All operations are logged to detailed log files.
+based on a list of filenames, by parsing an EDL file, or by reading the
+file names burned into a video, then copies them to a destination directory. All operations are logged to detailed log files.
 
 The script provides robust error handling, detailed logging, and multiple
 strategies for locating files specified in EDL files.
@@ -26,6 +26,28 @@ import fnmatch
 import logging
 import traceback
 import xxhash
+import importlib
+
+
+# Folder beside this script holding the supporting modules
+SRC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src')
+
+
+def import_burnin_ocr(module: str):
+    """
+    Import a module of the burn-in OCR package.
+
+    The package is only imported when a burn-in option is used, so the other
+    options keep working with this script on its own.
+    """
+    if SRC_DIR not in sys.path:
+        sys.path.insert(0, SRC_DIR)
+    try:
+        return importlib.import_module(f'burnin_ocr.{module}')
+    except ModuleNotFoundError as e:
+        if e.name and e.name.startswith('burnin_ocr'):
+            raise ValueError(f"The burn-in options need the 'src' folder that comes with this script: {SRC_DIR}")
+        raise
 
 
 # Global reference to active processor for signal handler cleanup
@@ -172,7 +194,7 @@ class Logger:
         self._initialize_or_append_log(
             self.log_file, 
             "======================================================", 
-            f"{'NEW SESSION: ' if os.path.exists(self.log_file) else ''}File Search and Copy Operation v3.3 - {datetime.datetime.now()}"
+            f"{'NEW SESSION: ' if os.path.exists(self.log_file) else ''}File Search and Copy Operation v3.4 - {datetime.datetime.now()}"
         )
     
     def _initialize_or_append_log(self, log_path: str, header: str, session_header: str) -> None:
@@ -762,6 +784,57 @@ class FileFinder:
                 
         return matches, dirs_searched
     
+    def find_lookalikes(self, name: str, source_dirs: List[str], exclude_patterns: List[str] = None,
+                        max_size_mb: int = 0, first_match_only: bool = False) -> Tuple[List[str], Set[str]]:
+        """
+        Find files whose names match a burn-in name once look-alike characters are ignored.
+
+        OCR cannot always tell 0 from O or 1 from I and l, and can drop a space.
+        This is used when a name read from a burn-in has no exact match.
+
+        Args:
+            name: Name read from a burn-in
+            source_dirs: List of directories to search
+            exclude_patterns: List of patterns to exclude
+            max_size_mb: Maximum file size in MB (0 for no limit)
+            first_match_only: If True, stop after finding the first match
+
+        Returns:
+            Tuple (list of found files, set of directories searched)
+        """
+        lookalike_key = import_burnin_ocr('cleanup').lookalike_key
+        name_key = lookalike_key(name)
+        # As with exact matching, a name without an extension matches any extension
+        has_extension = '.' in name
+
+        matches = []
+        dirs_searched = set()
+        for src_dir in source_dirs:
+            for root, dirs, files in os.walk(src_dir):
+                dirs_searched.add(root)
+                for filename in files:
+                    candidate = filename if has_extension else os.path.splitext(filename)[0]
+                    if lookalike_key(candidate) != name_key:
+                        continue
+
+                    full_path = os.path.join(root, filename)
+                    if exclude_patterns and self._should_exclude(full_path, exclude_patterns):
+                        self.excluded_files += 1
+                        continue
+                    if max_size_mb > 0:
+                        try:
+                            if self._get_file_size_mb(full_path) > max_size_mb:
+                                self.size_exceeded_files += 1
+                                continue
+                        except (OSError, IOError):
+                            continue
+
+                    matches.append(full_path)
+                    if first_match_only:
+                        return matches, dirs_searched
+
+        return matches, dirs_searched
+
     def _should_exclude(self, file_path: str, exclude_patterns: List[str]) -> bool:
         """Check if a file should be excluded based on exclude patterns."""
         filename = os.path.basename(file_path)
@@ -1239,6 +1312,15 @@ class FileProcessor:
         self.file_list = args.file_list
         self.edl_file = args.edl_file
         self.log_file = args.log_file
+
+        # Burn-in parameters
+        self.burn_in_video = args.burn_in_video
+        self.burn_in_names = args.burn_in_names
+        self.burn_in_boxes = args.burn_in_boxes or []
+        self.burn_in_scan_only = args.burn_in_scan_only
+        self.burn_in = bool(self.burn_in_video or self.burn_in_names)
+        self.burn_in_names_output = f"{args.log_file}.burnin.txt"
+        self.burn_in_report_output = f"{args.log_file}.burnin.csv"
         
         # Class-wide set to track unique source paths
         self.unique_src_paths = set()
@@ -1254,8 +1336,8 @@ class FileProcessor:
         self.first_match_only = args.first_match_only
         self.copy_image_sequences = args.copy_image_sequences
 
-        # EDL files use case-insensitive search by default
-        self.case_sensitive = not args.edl_file
+        # EDL files and burn-in names use case-insensitive search
+        self.case_sensitive = not (args.edl_file or self.burn_in)
         
         # Initialize logger
         self.logger = Logger(args.log_file, args.dry_run, args.debug)
@@ -1281,6 +1363,7 @@ class FileProcessor:
         self.duplicate_files = 0
         self.image_sequences = 0
         self.image_sequence_frames = 0
+        self.lookalike_matches = 0
 
     def _validate_destination(self, dest_dir):
         """Validate a destination directory."""
@@ -1311,6 +1394,11 @@ class FileProcessor:
             # Get file patterns to process - do this once
             if self.edl_file:
                 patterns = self.edl_parser.parse_edl_file(self.edl_file)
+            elif self.burn_in_video:
+                patterns = self._read_burn_in()
+                if self.burn_in_scan_only:
+                    print(f"Burn-in scan completed. Names written to: {self.burn_in_names_output}")
+                    return 0
             else:
                 patterns = self._load_file_list()
             
@@ -1325,6 +1413,10 @@ class FileProcessor:
             if self.edl_file:
                 self.logger.log(f"EDL File: {self.edl_file}")
                 self.logger.log("Using case-insensitive file matching")
+            elif self.burn_in:
+                self.logger.log(f"Burn-in Video: {self.burn_in_video}" if self.burn_in_video
+                                else f"Burn-in Names: {self.burn_in_names}")
+                self.logger.log("Using case-insensitive file matching, then look-alike character matching")
             else:
                 self.logger.log(f"File List: {self.file_list}")
             if self.verify:
@@ -1354,6 +1446,18 @@ class FileProcessor:
                     pattern, self.source_dirs, exclude_patterns, self.max_size, self.first_match_only
                 )
                 
+                # A burn-in name with no exact match may have been misread by OCR
+                if not pattern_found and self.burn_in:
+                    found_files, lookalike_dirs = self.file_finder.find_lookalikes(
+                        pattern, self.source_dirs, exclude_patterns, self.max_size, self.first_match_only
+                    )
+                    dirs_searched.update(lookalike_dirs)
+                    if found_files:
+                        pattern_found = True
+                        self.lookalike_matches += 1
+                        for file_path in found_files:
+                            self.logger.log(f"  LOOK-ALIKE MATCH: burn-in name '{pattern}' matched file: {file_path}")
+
                 # Add to the total directories searched
                 for dir_path in dirs_searched:
                     all_dirs_searched.add(os.path.abspath(dir_path))
@@ -1587,7 +1691,7 @@ class FileProcessor:
                 raise ValueError(f"Source directory is not readable: {src_dir}")
         
         # Check destination directories
-        if not self.dest_dirs:
+        if not self.dest_dirs and not self.burn_in_scan_only:
             raise ValueError("No destination directories specified")
         
         for dest_dir in self.dest_dirs:
@@ -1609,14 +1713,25 @@ class FileProcessor:
             
             if not os.access(self.edl_file, os.R_OK):
                 raise ValueError(f"EDL file is not readable: {self.edl_file}")
-        elif self.file_list:
-            if not os.path.isfile(self.file_list):
-                raise ValueError(f"File list does not exist: {self.file_list}")
+        elif self.burn_in_video:
+            if not os.path.isfile(self.burn_in_video):
+                raise ValueError(f"Burn-in video does not exist: {self.burn_in_video}")
+
+            if not os.access(self.burn_in_video, os.R_OK):
+                raise ValueError(f"Burn-in video is not readable: {self.burn_in_video}")
+
+            # Check the boxes now, before a long scan
+            regions = import_burnin_ocr('regions')
+            regions.validate_boxes([regions.parse_box(box) for box in self.burn_in_boxes])
+        elif self.file_list or self.burn_in_names:
+            file_list = self.file_list or self.burn_in_names
+            if not os.path.isfile(file_list):
+                raise ValueError(f"File list does not exist: {file_list}")
             
-            if not os.access(self.file_list, os.R_OK):
-                raise ValueError(f"File list is not readable: {self.file_list}")
+            if not os.access(file_list, os.R_OK):
+                raise ValueError(f"File list is not readable: {file_list}")
         else:
-            raise ValueError("Either file list (-f) or EDL file (--edl) must be specified")
+            raise ValueError("A file list (-f), EDL file (--edl) or burn-in video (--burn-in) must be specified")
         
         # Check exclude file
         if self.exclude_file:
@@ -1657,15 +1772,16 @@ class FileProcessor:
     def _load_file_list(self) -> List[str]:
         """Load file patterns from file list."""
         patterns = []
+        file_list = self.file_list or self.burn_in_names
         
         try:
-            with open(self.file_list, 'r', encoding='utf-8', errors='replace') as f:
+            with open(file_list, 'r', encoding='utf-8', errors='replace') as f:
                 for line in f:
                     line = line.strip()
                     if line and not line.startswith('#'):
                         patterns.append(line)
             
-            self.logger.debug(f"Loaded {len(patterns)} patterns from {self.file_list}")
+            self.logger.debug(f"Loaded {len(patterns)} patterns from {file_list}")
             
         except Exception as e:
             self.logger.log(f"Error loading file list: {str(e)}")
@@ -1673,6 +1789,74 @@ class FileProcessor:
         
         return patterns
     
+    def _read_burn_in(self) -> List[str]:
+        """
+        Read the file names burned into the burn-in video.
+
+        The names are also written to a text file, in the form of a file list,
+        and to a CSV report of every name read. Both are written in a dry run
+        too, since they are the result of the scan rather than of copying.
+
+        Returns:
+            The names found, to be searched for like the lines of a file list
+        """
+        scanner = import_burnin_ocr('scanner')
+        regions = import_burnin_ocr('regions')
+        boxes = [regions.parse_box(box) for box in self.burn_in_boxes]
+
+        self.logger.log(f"Reading burn-in names from: {self.burn_in_video}")
+        if boxes:
+            self.logger.log(f"Burn-in boxes given: {len(boxes)}")
+        else:
+            self.logger.log("No burn-in boxes given. Looking for them in the video...")
+
+        result = scanner.scan_video(
+            self.burn_in_video, boxes,
+            progress=self._burn_in_progress('Burn-in Scan Progress'),
+            detect_progress=self._burn_in_progress('Burn-in Box Detection Progress')
+        )
+
+        for line in scanner.describe_boxes(result):
+            self.logger.log(f"  {line}")
+        self.logger.log(f"Burn-in scan: {result.frame_count} frames checked, {result.read_count} OCR reads, "
+                        f"{self._format_time(result.elapsed)}")
+        self.logger.log(f"Burn-in names found: {len(result.names)}")
+        for sighting, name in result.merged:
+            self.logger.log(f"  MERGED misread: '{sighting.name}' into '{name}'", console=False)
+        for sighting in result.rejected:
+            self.logger.log(f"  REJECTED (not read consistently): '{sighting.name}'", console=False)
+        if result.merged or result.rejected:
+            self.logger.log(f"Burn-in misreads merged: {len(result.merged)}, rejected: {len(result.rejected)}")
+
+        # Write the names and the report next to the log file
+        log_dir = os.path.dirname(self.log_file)
+        if log_dir:
+            os.makedirs(log_dir, exist_ok=True)
+        scanner.write_names(result, self.burn_in_names_output)
+        scanner.write_report(result, self.burn_in_report_output)
+        self.logger.log(f"Burn-in names written to: {self.burn_in_names_output}")
+        self.logger.log(f"Burn-in report written to: {self.burn_in_report_output}")
+
+        return result.names
+
+    def _burn_in_progress(self, prefix: str):
+        """Create a callback that shows the progress of a burn-in scan stage, if progress is on."""
+        if not self.show_progress:
+            return None
+
+        state = {'bar': None, 'count': -1}
+
+        def update(count: int, total: int) -> None:
+            if state['bar'] is None:
+                state['bar'] = ProgressBar(total, prefix=prefix)
+            # The frame count of a video is an estimate until the last frame is read
+            if count != state['count']:
+                state['bar'].total = max(1, total)
+                state['bar'].update(count)
+                state['count'] = count
+
+        return update
+
     def _log_files_info(self, all_files: List[Tuple[str, str]], files_to_copy: List[Tuple[str, str]], 
                        total_size_kb: int) -> None:
         """Log information about files to copy."""
@@ -1732,6 +1916,12 @@ class FileProcessor:
             # Add EDL file information if applicable
             if self.edl_file:
                 summary.append(f"EDL file parsed: {self.edl_file}")
+
+            # Add burn-in information if applicable
+            if self.burn_in:
+                summary.insert(-1, f"Burn-in names matched by look-alike characters: {self.lookalike_matches}")
+            if self.burn_in_video:
+                summary.append(f"Burn-in video scanned: {self.burn_in_video}")
             
             summary.append("======================================================")
             
@@ -1744,6 +1934,9 @@ class FileProcessor:
 
             if self.edl_file:
                 print(f"EDL file parsed: {self.edl_file}")
+            if self.burn_in_video:
+                print(f"Burn-in names: {self.burn_in_names_output}")
+                print(f"Burn-in report: {self.burn_in_report_output}")
             
             # Display information about additional log files
             if not self.dry_run:
@@ -1769,7 +1962,7 @@ def parse_arguments():
     script_name = os.path.basename(sys.argv[0])
 
     parser = argparse.ArgumentParser(
-        description="File Search and Copy Utility v3.3",
+        description="File Search and Copy Utility v3.4",
         formatter_class=argparse.RawTextHelpFormatter,
         epilog=f"""Examples:
   Using a simple file list:
@@ -1800,13 +1993,20 @@ def parse_arguments():
 
   Parsing an EDL file to extract source filenames:
   {script_name} -s /path/source1 -s "Path with, comma" -d /path/dest -d "/another/dest, with comma" --edl project.edl -l log.txt
+
+  Reading the file names burned into a video, finding the burn-in boxes automatically:
+  {script_name} -s /path/source -d /path/dest --burn-in reference.mov -l log.txt -p
+
+  Reading burn-in names from two boxes, then checking the list before copying:
+  {script_name} --burn-in reference.mov --burn-in-box 0.02,0.03,0.4,0.08 --burn-in-box 0.02,0.88,0.4,0.08 --burn-in-scan-only -l log.txt
+  {script_name} -s /path/source -d /path/dest --burn-in-names log.txt.burnin.txt -l log.txt
   """
     )
 
-    # Required options
-    parser.add_argument('-s', '--source', dest='source_dirs', action='append', required=True, 
+    # Required options (source and destination are not needed with --burn-in-scan-only)
+    parser.add_argument('-s', '--source', dest='source_dirs', action='append',
                         help='Directory to search in (can be specified multiple times)')
-    parser.add_argument('-d', '--dest', dest='dest_dirs', action='append', required=True, 
+    parser.add_argument('-d', '--dest', dest='dest_dirs', action='append',
                         help='Directory to copy files to (can be specified multiple times)')
     parser.add_argument('-l', '--log', dest='log_file', required=True,
                         help='Log file to write operations to (will append if exists)')
@@ -1817,6 +2017,21 @@ def parse_arguments():
                           help='File containing list of filenames to search for (one per line)')
     file_group.add_argument('--edl', dest='edl_file',
                           help='Parse an EDL file to extract source filenames (uses case-insensitive search)')
+    file_group.add_argument('--burn-in', dest='burn_in_video', metavar='VIDEO_FILE',
+                          help='Read the file names burned into a video and search for them.\n'
+                               'Every frame is checked. Needs the packages in requirements-ocr.txt')
+    file_group.add_argument('--burn-in-names', dest='burn_in_names', metavar='NAMES_FILE',
+                          help='Search for the names in a list written by --burn-in (after checking\n'
+                               'or editing it), matching them the same way as --burn-in does')
+
+    # Burn-in options
+    parser.add_argument('--burn-in-box', dest='burn_in_boxes', action='append', metavar='X,Y,W,H',
+                        help='Where a burn-in name is in the frame: left, top, width and height as\n'
+                             'fractions of the frame, e.g. 0.02,0.03,0.4,0.08 (up to 4 boxes;\n'
+                             'default: find the boxes automatically)')
+    parser.add_argument('--burn-in-scan-only', dest='burn_in_scan_only', action='store_true',
+                        help='With --burn-in: write the names found to LOG_FILE.burnin.txt and stop,\n'
+                             'without searching or copying')
     
     # Additional options
     parser.add_argument('-p', '--progress', dest='show_progress', action='store_true',
@@ -1844,10 +2059,21 @@ def parse_arguments():
                         help='Enable detailed debug logging')
     
     args = parser.parse_args()
+
+    # Check options that depend on each other
+    if args.burn_in_boxes and not args.burn_in_video:
+        parser.error('--burn-in-box can only be used with --burn-in')
+    if args.burn_in_scan_only and not args.burn_in_video:
+        parser.error('--burn-in-scan-only can only be used with --burn-in')
+    if not args.burn_in_scan_only:
+        missing = [option for option, value in (('-s/--source', args.source_dirs), ('-d/--dest', args.dest_dirs))
+                   if not value]
+        if missing:
+            parser.error(f"the following arguments are required: {', '.join(missing)}")
     
     # Process source directories
-    args.source_dirs = [os.path.expanduser(d) for d in args.source_dirs]
-    args.dest_dirs = [os.path.expanduser(d) for d in args.dest_dirs]
+    args.source_dirs = [os.path.expanduser(d) for d in args.source_dirs or []]
+    args.dest_dirs = [os.path.expanduser(d) for d in args.dest_dirs or []]
     
     return args
 

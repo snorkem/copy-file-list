@@ -1,3 +1,6 @@
 chardet==5.2.0
 xxhash==3.5.0
 pytest>=7.0
+# The burn-in tests also need the packages in ../requirements-ocr.txt, and
+# Pillow to draw text into test videos. They are skipped when these are missing.
+Pillow>=10.1

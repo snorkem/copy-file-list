@@ -1,0 +1,11 @@
+# Extra packages for reading burn-in names from video (--burn-in).
+# Install with: pip install -r requirements-ocr.txt
+#
+# opencv-python-headless is used instead of opencv-python because the
+# regular build clashes with PyQt5.
+# Tested with numpy 2.5.3, onnxruntime 1.29.0, opencv-python-headless 5.1.0
+# and rapidocr 3.10.1.
+numpy
+onnxruntime
+opencv-python-headless
+rapidocr>=3.10,<4
