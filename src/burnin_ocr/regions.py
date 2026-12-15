@@ -2,8 +2,10 @@
 
 from typing import List, NamedTuple, Tuple
 
-# Most burn-in boxes that can be scanned in one video
-MAX_BOXES = 4
+# Most burn-in boxes that can be scanned in one video. Each box adds to the
+# time a scan takes, so the limit also keeps a scan from running far longer
+# than the video itself.
+MAX_BOXES = 12
 
 
 class Box(NamedTuple):

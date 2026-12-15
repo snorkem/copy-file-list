@@ -112,7 +112,7 @@ python copy_file_list.py -s SOURCE_DIRS -d DEST_DIRS -l LOG_FILE \
 | `--first-match-only` | Use only the first match found per pattern | Off |
 | `--image-sequences` | If a matched file is one frame of an image sequence in its folder, copy the full sequence into a subfolder | On |
 | `--no-image-sequences` | Copy only the matched files, not the image sequences they belong to | |
-| `--burn-in-box X,Y,W,H` | With `--burn-in`: where a burned-in name is in the frame, as fractions of the frame (can be repeated, up to 4) | Found automatically |
+| `--burn-in-box X,Y,W,H` | With `--burn-in`: where a burned-in name is in the frame, as fractions of the frame (can be repeated, up to 12) | Found automatically |
 | `--burn-in-scan-only` | With `--burn-in`: write the names found and stop, without searching or copying | Off |
 | `--verify` | Verify copied files (size + hash check) | Off |
 | `--debug` | Enable detailed debug logging | Off |
@@ -178,7 +178,7 @@ Choose where the names to search for come from:
 - **File List:** a text file with one name or pattern per line (**Browse...**), or type the list with **Enter List...**. A typed list is saved to a temporary file in your home folder, which is deleted when the GUI closes.
 - **EDL File:** an EDL to take the source file names from (**Browse...**).
 - **Video Burn-in:** a video with the file names burned into the picture (**Browse...**). See [Video Burn-in](#2-video-burn-in-ocr) and [Example 10](#example-10-burn-in-in-the-gui).
-  - **Set Burn-in Boxes...** opens the video so you can draw a box around each burned-in name (up to 4), or find them with **Auto-Detect**. The table under the picture shows what is read in each box on the frame shown. The line below the video path shows how many boxes are set, or says they will be found automatically.
+  - **Set Burn-in Boxes...** opens the video so you can draw a box around each burned-in name (up to 12), or find them with **Auto-Detect**. The table under the picture shows what is read in each box on the frame shown. The line below the video path shows how many boxes are set, or says they will be found automatically.
   - **Review Names Before Copying:** after the burn-in is read, show the names found so they can be checked and edited before any files are copied (default: on).
 
 #### Options
@@ -272,15 +272,18 @@ python copy_file_list.py -s /Volumes/Media -d /Volumes/Output \
 - Timecodes and counters are left out, including ones inside a box you draw.
 
 **Burn-in boxes:**
-- Up to four boxes, each holding one name field. The names from all boxes go into one list.
+- Up to 12 boxes, each holding one name field. The names from all boxes go into one list, so a name shown in more than one box is searched for and copied once.
+- Each box is read separately, so a scan takes longer with every box added: about twice as long for twice the boxes. Draw boxes only around the names you want.
 - A box is written as `X,Y,W,H`: left edge, top edge, width and height as fractions of the frame, so `0.02,0.03,0.40,0.08` starts 2% from the left and 3% from the top and is 40% of the frame wide and 8% high. The GUI writes these for you.
 - Leave room in the box for longer names than the one on screen.
 - With no boxes, the video is sampled for text that stays in the same place and changes like a file name. Text that never changes (a watermark) is only used when nothing else is found.
+- Every name field found this way is used, up to 12. If more are found, the ones seen least often are left out and a warning says how many, on the command line and in the **Set Burn-in Boxes** window. Set the boxes by hand to choose which are read.
 
 **How names are matched to files:**
 - Matching ignores case. A name with an extension must match the whole filename; a name without one (many burn-ins show only the clip name) matches a file with that name and any extension.
 - OCR cannot always tell `0` from `O` or `1` from `I` and `l`, and sometimes drops a space. A name with no exact match is searched for again ignoring those differences. Each such match is logged as `LOOK-ALIKE MATCH` with the name read and the file used, and counted in the summary.
-- Brief misreadings of a name already on screen are merged into it rather than searched for separately. They are listed in the report as `merged into ...`.
+- Spellings that differ only by case, spaces or look-alike characters (`0`/`O`, `1`/`I`/`l`) are always treated as one name, whichever boxes they were read in and however long each was on screen. The spelling seen on the most frames across all boxes is the one searched for; if two were seen equally often, the one read with more confidence. The others are listed in the report as `merged into ...` and are not searched for separately.
+- Two different files whose names differ only in those characters (`A001_C0O1.mov` and `A001_C001.mov`) therefore share one entry, and only one of them is searched for. To get the other as well, tick its spelling in the **Review Burn-in Names** window, or add it to the names list (`LOG.burnin.txt`) and run again with `--burn-in-names`.
 
 **Files written next to the log:**
 - `LOG.burnin.txt`: the names found, one per line, in the form of a file list. It can be edited and passed back with `--burn-in-names`.
@@ -290,7 +293,7 @@ python copy_file_list.py -s /Volumes/Media -d /Volumes/Output \
 **In the GUI:** choose **Video Burn-in**, pick the video, and optionally **Set Burn-in Boxes...**. With **Review Names Before Copying** ticked, the names are read first and shown in a list where you can correct a name, untick names to leave out, tick a spelling that was set aside, or add a name by hand. Copying starts when you click **Continue**; the reviewed list is saved as `LOG.burnin.reviewed.txt`.
 
 **Limits to know about:**
-- Speed depends on the computer and on how often names change. On a 4-core machine, 1080p test clips with a name change every two seconds were read at about 45 frames per second with two boxes and 75 to 95 with one. Finding the boxes automatically adds roughly 20 seconds at the start.
+- Speed depends on the computer and on how often names change. On a 4-core machine, 1080p test clips with a name change every two seconds were read at about 45 frames per second with two boxes and 75 to 95 with one. More boxes slow a scan in proportion: on another test clip, four boxes ran at half the speed of two, and eight at a quarter. Finding the boxes automatically adds roughly 20 seconds at the start.
 - A name on screen for fewer than three frames is not used. A name that appears in a box that was empty, with picture moving behind it, can be picked up as much as 12 frames late, so it needs to stay on screen for about 15 frames to be sure of being caught.
 - A name made mostly of look-alike characters (`IMG_1I0O.dng`) can be read with a character missing, which look-alike matching cannot repair. Check the review list or the report for names like that.
 - The reading rules have so far been tuned on generated test clips, not on a wide range of real burn-ins.
@@ -662,9 +665,9 @@ Steps 1 and 3 can be one command (`--burn-in reference.mov` with `-s` and `-d`) 
 1. Launch the GUI as in [Example 8](#example-8-copy-the-files-in-an-edl-from-the-gui).
 2. Under **Source Directories**, click **Add...** for each drive to search; under **Destination Directories**, add where the files should go; next to **Log File**, choose where the log goes.
 3. Under **Input Method**, choose **Video Burn-in**, then **Browse...** to pick `reference.mov`.
-4. Optional: click **Set Burn-in Boxes...**. Drag on the picture to draw a box around each name (up to 4), or click **Auto-Detect**. Move the frame slider to check that each box still fits the longest names; the table under the picture shows what is read in each box on the frame shown.
+4. Optional: click **Set Burn-in Boxes...**. Drag on the picture to draw a box around each name (up to 12), or click **Auto-Detect**. Move the frame slider to check that each box still fits the longest names; the table under the picture shows what is read in each box on the frame shown.
 5. Leave **Review Names Before Copying** ticked, and click **Run**.
-6. When the video has been read, the **Review Burn-in Names** window opens. Double-click a name to correct it, untick names to leave out, or use **Add Name** for one that was missed. Spellings set aside as misreads are listed unticked, and names read with low confidence are flagged.
+6. When the video has been read, the **Review Burn-in Names** window opens. Double-click a name to correct it, untick names to leave out, or use **Add Name** for one that was missed. Spellings merged into another name are listed unticked (tick one if it is really a different file), and names read with low confidence are flagged.
 7. Click **Continue** to search and copy the ticked names. The list as reviewed is saved next to the log as `LOG.burnin.reviewed.txt`.
 
 ---
@@ -796,7 +799,7 @@ If only the burn-in packages are missing, `--burn-in` stops with a message namin
 
 **Cause:** No boxes were given, and the automatic search found no text in the video that stays in one place and changes like a file name.
 
-**Solution:** Say where the names are. Use `--burn-in-box X,Y,W,H` (up to four times), or draw the boxes with **Set Burn-in Boxes...** in the GUI. See [Video Burn-in](#2-video-burn-in-ocr) for how a box is written.
+**Solution:** Say where the names are. Use `--burn-in-box X,Y,W,H` (up to 12 times), or draw the boxes with **Set Burn-in Boxes...** in the GUI. See [Video Burn-in](#2-video-burn-in-ocr) for how a box is written.
 
 ---
 
@@ -804,7 +807,7 @@ If only the burn-in packages are missing, `--burn-in` stops with a message namin
 
 **Solutions:**
 
-1. **Look at the report** (`LOG.burnin.csv`). Readings marked **rejected** were on screen for fewer than three frames, or never settled on one spelling. Ones marked **merged** were taken as misreadings of a name that was already on screen.
+1. **Look at the report** (`LOG.burnin.csv`). Readings marked **rejected** were on screen for fewer than three frames, or never settled on one spelling. Ones marked **merged** differ from the name they were merged into only by case, spaces or look-alike characters (`0`/`O`, `1`/`I`/`l`). If one is really a different file, tick it in the review window or add it to the names list.
 
 2. **Give the boxes yourself** instead of relying on automatic detection, and leave room in each box for the longest names.
 

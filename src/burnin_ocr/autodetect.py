@@ -113,15 +113,71 @@ def detect_fields(reader: VideoReader, engine: OCREngine, sample_count: int = SA
     return sorted(fields, key=lambda field: (round(field.box.y, 2), field.box.x))
 
 
+def detect_name_fields(reader: VideoReader, engine: OCREngine, sample_count: int = SAMPLE_COUNT,
+                       progress: Optional[Callable[[int, int], None]] = None) -> List[DetectedField]:
+    """
+    Find every field that holds names.
+
+    Timecodes and counters are left out. Text that never changes (a watermark
+    or sequence name) is only used when no field changes, as in a video of a
+    single clip.
+
+    Args:
+        reader: The video to examine
+        engine: OCR engine used to find and read text
+        sample_count: Number of frames to sample
+        progress: Called with (samples_done, sample_count) after each sampled frame
+
+    Returns:
+        The name fields found, sorted top to bottom, then left to right
+    """
+    fields = detect_fields(reader, engine, sample_count, progress)
+    names = [field for field in fields if field.kind == 'name']
+    if not names:
+        names = [field for field in fields
+                 if field.kind == 'static' and FILENAME_HINT.search(field.example)]
+    return names
+
+
+def keep_most_seen(fields: List[DetectedField], max_boxes: int = MAX_BOXES) -> List[DetectedField]:
+    """
+    Cut a list of fields down to the most that can be scanned.
+
+    Args:
+        fields: The fields found
+        max_boxes: Most fields to keep
+
+    Returns:
+        Up to max_boxes fields, the ones seen most often, sorted top to
+        bottom, then left to right
+    """
+    kept = sorted(fields, key=lambda field: -field.seen_in)[:max_boxes]
+    return sorted(kept, key=lambda field: (round(field.box.y, 2), field.box.x))
+
+
+def left_out_message(left_out: int, max_boxes: int = MAX_BOXES) -> str:
+    """
+    Say that more name fields were found than can be scanned.
+
+    Args:
+        left_out: Number of name fields that were not kept
+        max_boxes: Most fields that can be scanned
+
+    Returns:
+        The message, or an empty string if no field was left out
+    """
+    if left_out <= 0:
+        return ''
+    found = '1 more name field was found' if left_out == 1 else f"{left_out} more name fields were found"
+    return (f"{found} than the {max_boxes} that can be scanned, and {'was' if left_out == 1 else 'were'} left out. "
+            f"Set the burn-in boxes by hand to choose which are read.")
+
+
 def detect_boxes(reader: VideoReader, engine: OCREngine, max_boxes: int = MAX_BOXES,
                  sample_count: int = SAMPLE_COUNT,
                  progress: Optional[Callable[[int, int], None]] = None) -> List[DetectedField]:
     """
     Find the burn-in boxes that hold names.
-
-    Timecodes and counters are left out. Text that never changes (a watermark
-    or sequence name) is only used when no field changes, as in a video of a
-    single clip.
 
     Args:
         reader: The video to examine
@@ -133,15 +189,7 @@ def detect_boxes(reader: VideoReader, engine: OCREngine, max_boxes: int = MAX_BO
     Returns:
         Up to max_boxes name fields, sorted top to bottom, then left to right
     """
-    fields = detect_fields(reader, engine, sample_count, progress)
-    names = [field for field in fields if field.kind == 'name']
-    if not names:
-        names = [field for field in fields
-                 if field.kind == 'static' and FILENAME_HINT.search(field.example)]
-
-    # Keep the fields seen most often
-    names = sorted(names, key=lambda field: -field.seen_in)[:max_boxes]
-    return sorted(names, key=lambda field: (round(field.box.y, 2), field.box.x))
+    return keep_most_seen(detect_name_fields(reader, engine, sample_count, progress), max_boxes)
 
 
 def _box_for(cluster: _Cluster, clusters: List[_Cluster], frame_width: int, frame_height: int) -> Box:

@@ -1824,6 +1824,9 @@ class FileProcessor:
 
         for line in scanner.describe_boxes(result):
             self.logger.log(f"  {line}")
+        left_out = import_burnin_ocr('autodetect').left_out_message(result.fields_left_out)
+        if left_out:
+            self.logger.log(f"Warning: {left_out}")
         self.logger.log(f"Burn-in scan: {result.frame_count} frames checked, {result.read_count} OCR reads, "
                         f"{self._format_time(result.elapsed)}")
         self.logger.log(f"Burn-in names found: {len(result.names)}")
@@ -2033,7 +2036,7 @@ def parse_arguments():
     # Burn-in options
     parser.add_argument('--burn-in-box', dest='burn_in_boxes', action='append', metavar='X,Y,W,H',
                         help='Where a burn-in name is in the frame: left, top, width and height as\n'
-                             'fractions of the frame, e.g. 0.02,0.03,0.4,0.08 (up to 4 boxes;\n'
+                             'fractions of the frame, e.g. 0.02,0.03,0.4,0.08 (up to 12 boxes;\n'
                              'default: find the boxes automatically)')
     parser.add_argument('--burn-in-scan-only', dest='burn_in_scan_only', action='store_true',
                         help='With --burn-in: write the names found to LOG_FILE.burnin.txt and stop,\n'

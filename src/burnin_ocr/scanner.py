@@ -4,7 +4,7 @@ import csv
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
-from .autodetect import DetectedField, detect_boxes
+from .autodetect import DetectedField, detect_name_fields, keep_most_seen
 from .cleanup import lookalike_key
 from .engine import OCREngine, create_engine
 from .regions import Box, format_box, validate_boxes
@@ -14,10 +14,6 @@ from .video import VideoReader, frame_to_timecode
 # Frames between progress updates
 PROGRESS_INTERVAL = 24
 
-# A spelling seen for less than this share of the frames of a look-alike
-# spelling is treated as a misreading of it
-VARIANT_SHARE = 0.25
-
 REPORT_COLUMNS = ['Name', 'Box', 'First Seen', 'First Frame', 'Frames Seen', 'Reads', 'Confidence', 'Status']
 
 
@@ -25,10 +21,11 @@ class ScanResult:
     """The names found by scanning a video."""
 
     def __init__(self, video_path: str, boxes: List[Box], auto_detected: List[DetectedField],
-                 fps: float, frame_count: int, read_count: int, elapsed: float):
+                 fps: float, frame_count: int, read_count: int, elapsed: float, fields_left_out: int = 0):
         self.video_path = video_path
         self.boxes = boxes
         self.auto_detected = auto_detected  # Empty when the boxes were given
+        self.fields_left_out = fields_left_out  # Name fields found beyond the most that can be scanned
         self.fps = fps
         self.frame_count = frame_count
         self.read_count = read_count
@@ -50,17 +47,24 @@ class ScanResult:
 
     def merge_variants(self) -> None:
         """
-        Fold misread spellings into the spelling they are a variant of.
+        Fold the spellings of each name into one.
 
         Spellings that differ only by case, spaces or look-alike characters
-        (0/O, 1/I/l) are compared by how long each was on screen. Case differences
-        always merge into the spelling seen most. Other variants merge only
-        when seen for a small share of the frames, so two real names that
-        happen to look alike are both kept.
+        (0/O, 1/I/l) always count as the same name, whichever boxes they were
+        read in and for however long. The spelling on screen for the most
+        frames across all boxes is kept; if that is a tie, the one read with
+        more confidence.
         """
-        frames = {}  # name -> frames seen across all boxes
+        frames = {}      # name -> frames seen across all boxes
+        confidence = {}  # name -> confidence of its reads, summed over those frames
         for sighting in self.accepted:
             frames[sighting.name] = frames.get(sighting.name, 0) + sighting.frames_seen
+            confidence[sighting.name] = (confidence.get(sighting.name, 0.0)
+                                         + sighting.confidence * sighting.frames_seen)
+
+        def rank(name: str) -> tuple:
+            # The name itself settles a full tie, so the result never depends on the order of the boxes
+            return frames[name], confidence[name] / max(1, frames[name]), name
 
         groups = {}  # look-alike key -> names
         for name in frames:
@@ -68,11 +72,9 @@ class ScanResult:
 
         merge_into = {}
         for names in groups.values():
-            main = max(names, key=lambda name: frames[name])
+            main = max(names, key=rank)
             for name in names:
-                if name == main:
-                    continue
-                if name.upper() == main.upper() or frames[name] < VARIANT_SHARE * frames[main]:
+                if name != main:
                     merge_into[name] = main
 
         self.merged.extend((sighting, merge_into[sighting.name])
@@ -105,8 +107,11 @@ def scan_video(video_path: str, boxes: Optional[List[Box]] = None, engine: Optio
 
     with VideoReader(video_path) as reader:
         auto_detected = []
+        fields_left_out = 0
         if not boxes:
-            auto_detected = detect_boxes(reader, engine, progress=detect_progress)
+            found = detect_name_fields(reader, engine, progress=detect_progress)
+            auto_detected = keep_most_seen(found)
+            fields_left_out = len(found) - len(auto_detected)
             boxes = [field.box for field in auto_detected]
             if not boxes:
                 raise ValueError(f"No burn-in names were found in: {video_path}\n"
@@ -125,7 +130,8 @@ def scan_video(video_path: str, boxes: Optional[List[Box]] = None, engine: Optio
             progress(frames_done, frames_done)
 
         result = ScanResult(video_path, list(boxes), auto_detected, reader.fps, frames_done,
-                            sum(tracker.read_count for tracker in trackers), time.time() - start_time)
+                            sum(tracker.read_count for tracker in trackers), time.time() - start_time,
+                            fields_left_out)
 
     for tracker in trackers:
         result.add_sightings(*tracker.sightings())

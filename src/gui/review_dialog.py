@@ -38,7 +38,8 @@ class ReviewDialog(QDialog):
         source = f" from {video_name}" if video_name else ""
         instructions = QLabel(
             f"{accepted} name{'s were' if accepted != 1 else ' was'} read{source}. Only ticked names are searched for. "
-            "Double-click a name to correct it. Spellings set aside as misreads are listed unticked.")
+            "Double-click a name to correct it. Spellings merged into another name are listed unticked: "
+            "tick one if it is really a different file. Readings rejected as misreads are listed unticked too.")
         instructions.setWordWrap(True)
         layout.addWidget(instructions)
 

@@ -7,11 +7,14 @@ from PyQt5.QtWidgets import (
     QPushButton, QSizePolicy, QSlider, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 )
 
+from burnin_ocr.autodetect import left_out_message
 from burnin_ocr.regions import Box, MAX_BOXES, format_box
 from burnin_ocr.video import VideoReader, frame_to_timecode
 
-# One colour per box, used for its outline and its row in the table
-BOX_COLORS = ['#ffcc00', '#00d0ff', '#ff5fa2', '#7dff6a']
+# One colour per box, used for its outline and its row in the table. All are
+# light enough to show against a dark picture and to carry black text.
+BOX_COLORS = ['#ffcc00', '#00d0ff', '#ff5fa2', '#7dff6a', '#ff8c1a', '#b18cff',
+              '#00e6b0', '#ff5a4f', '#c8f03c', '#6ea8ff', '#f0a0ff', '#e6e6e6']
 
 # Smallest box that can be drawn, as a fraction of the frame
 MIN_BOX_SIZE = 0.01
@@ -103,6 +106,21 @@ class FramePreview(QWidget):
                 return index
         return -1
 
+    def tag_rect(self, index: int) -> QRectF:
+        """
+        Where the number tag of a box is drawn, in widget pixels.
+
+        The tag sits above the top left corner of the box so that it does not
+        cover the name. A box at the top of the frame has no room there, so its
+        tag goes under its bottom right corner, clear of the tag of a box
+        stacked right below it.
+        """
+        rect = self.box_rect(self.boxes[index])
+        width, height = (22 if index < 9 else 30), 20
+        if rect.top() - height >= self.image_rect().top():
+            return QRectF(rect.left(), rect.top() - height, width, height)
+        return QRectF(rect.right() - width, rect.bottom(), width, height)
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor('#202020'))
@@ -120,10 +138,7 @@ class FramePreview(QWidget):
             painter.setBrush(Qt.NoBrush)
             painter.drawRect(rect)
 
-            # Number tag above the top left corner, or below the box at the top of the frame,
-            # so that it does not cover the name
-            tag_top = rect.top() - 20 if rect.top() - 20 >= self.image_rect().top() else rect.bottom()
-            tag = QRectF(rect.left(), tag_top, 22, 20)
+            tag = self.tag_rect(index)
             painter.fillRect(tag, color)
             painter.setPen(QColor('#000000'))
             painter.drawText(tag, Qt.AlignCenter, str(index + 1))
@@ -225,7 +240,7 @@ class OcrWorker(QObject):
     """Runs OCR away from the interface thread: test reads of the boxes and box detection."""
 
     read_done = pyqtSignal(list)          # Text read in each box
-    detected = pyqtSignal(list)           # Boxes found
+    detected = pyqtSignal(list, int)      # Boxes found, and name fields left out for being over the limit
     detect_progress = pyqtSignal(int, int)
     failed = pyqtSignal(str)
 
@@ -263,11 +278,12 @@ class OcrWorker(QObject):
             self.detect_progress.emit(done, total)
 
         try:
-            from burnin_ocr.autodetect import detect_boxes
+            from burnin_ocr.autodetect import detect_name_fields, keep_most_seen
             engine = self._engine()
             with VideoReader(video_path) as reader:
-                fields = detect_boxes(reader, engine, progress=progress)
-            self.detected.emit([field.box for field in fields])
+                found = detect_name_fields(reader, engine, progress=progress)
+            fields = keep_most_seen(found)
+            self.detected.emit([field.box for field in fields], len(found) - len(fields))
         except _Cancelled:
             pass
         except Exception as e:
@@ -347,6 +363,7 @@ class BurnInBoxDialog(QDialog):
         self.delete_button = QPushButton("Delete Box")
         self.clear_button = QPushButton("Clear All")
         self.status_label = QLabel()
+        self.status_label.setWordWrap(True)  # The auto-detect messages can run long
         buttons_layout.addWidget(self.detect_button)
         buttons_layout.addWidget(self.delete_button)
         buttons_layout.addWidget(self.clear_button)
@@ -426,13 +443,16 @@ class BurnInBoxDialog(QDialog):
     def _detect_progress(self, done: int, total: int) -> None:
         self.status_label.setText(f"Looking for burn-in names... {done * 100 // max(1, total)}%")
 
-    def _detect_finished(self, boxes) -> None:
+    def _detect_finished(self, boxes, left_out: int = 0) -> None:
         self._detecting = False
         self.detect_button.setEnabled(True)
         if boxes:
             self.preview.set_boxes(boxes)
             count = len(boxes)
-            self.status_label.setText(f"Found {count} box{'es' if count != 1 else ''}. Check them against the picture.")
+            status = f"Found {count} box{'es' if count != 1 else ''}. Check them against the picture."
+            if left_out:
+                status += f" {left_out_message(left_out)}"
+            self.status_label.setText(status)
         else:
             self.status_label.setText("No burn-in names were found. Draw the boxes by hand.")
 
