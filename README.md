@@ -217,9 +217,9 @@ The log file is written just as it is when the tool is run from the command line
 
 ## macOS App
 
-The `macos/` folder holds a native Mac app with the same features as the GUI: file lists, EDLs and video burn-ins, with the box and review screens. It is written in Swift and needs no Python or other installs. It requires macOS 14 or later and runs on Apple silicon and Intel Macs.
+There is also a native Mac app with the same features as the GUI: file lists, EDLs and video burn-ins, with the box and review screens. It is written in Swift and needs no Python or other installs. It requires macOS 14 or later and runs on Apple silicon and Intel Macs.
 
-It has its own version number (1.0.0) and is built from source with Xcode. See [macos/README.md](macos/README.md) for how to build and use it, and for the few places where it differs from the Python tool on purpose.
+It has its own version number (1.0.0). Its source is not in this repository.
 
 ---
 
@@ -1128,8 +1128,6 @@ pip install -r tests/requirements.txt
 python -m pytest tests
 ```
 
-The macOS app has its own tests: see [macos/README.md](macos/README.md#tests).
-
 ---
 
 ## Support & Contributing
@@ -1149,7 +1147,7 @@ For issues, feature requests, or contributions, please refer to the main project
 ## Version History
 
 **v1.0.0 (macOS app):**
-- First release of the native Mac app: file lists, EDLs and video burn-ins, with the box and review windows, dry run, verified copies and logs. Follows the behaviour of CLI v3.5, with the differences listed in [macos/README.md](macos/README.md#differences-from-the-python-tool)
+- First release of the native Mac app: file lists, EDLs and video burn-ins, with the box and review windows, dry run, verified copies and logs. Follows the behaviour of CLI v3.5
 
 **v3.5 (CLI) / v1.4 (GUI):**
 - Burn-in: up to 12 boxes can be scanned (was 4), each with its own colour in the box window

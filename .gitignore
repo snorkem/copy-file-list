@@ -13,3 +13,9 @@ tests/burnin_test_video.mp4
 DerivedData/
 xcuserdata/
 *.xcuserstate
+
+# Planning documents
+docs/
+
+# The macOS app
+macos/
